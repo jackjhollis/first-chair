@@ -1,0 +1,224 @@
+/* ============================================================
+   band.js — the band library: talking to the server, matching
+   part names, and the student side (join, pick a part, charts)
+   ============================================================ */
+const Api = {
+  async post(op, data, keepalive) {
+    let r;
+    try { r = await fetch('api/fc', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(Object.assign({ op }, data || {})), keepalive: !!keepalive }); }
+    catch (e) { throw Object.assign(new Error('The band library could not be reached. Check the internet connection.'), { offline: true }); }
+    return r;
+  },
+  async call(op, data, keepalive) {
+    const r = await this.post(op, data, keepalive);
+    let j = null; try { j = await r.json(); } catch (e) { }
+    if (!j) throw Object.assign(new Error(r.status === 404 ? 'The band library is not switched on for this copy of First Chair.' : 'The band library gave an answer that could not be read.'), { status: r.status });
+    if (!j.ok) throw Object.assign(new Error(j.error || 'That did not work.'), { status: r.status });
+    return j;
+  },
+  async chart(data) {
+    const r = await this.post('chart', data);
+    if (!r.ok) { let j = null; try { j = await r.json(); } catch (e) { } throw Object.assign(new Error((j && j.error) || 'That chart could not be downloaded.'), { status: r.status }); }
+    return gunzip(await r.arrayBuffer());
+  },
+};
+async function gzip(text) { return new Uint8Array(await new Response(new Blob([text]).stream().pipeThrough(new CompressionStream('gzip'))).arrayBuffer()); }
+async function gunzip(buf) { return new Response(new Blob([buf]).stream().pipeThrough(new DecompressionStream('gzip'))).text(); }
+function toBase64(u8) { let s = ''; for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000)); return btoa(s); }
+
+/* ---------- part names ---------- */
+// family, display name, section
+const PART_FAMILIES = [
+  ['bassclarinet', 'Bass Clarinet', 'clar', /\bb(ass|s)?\.?\s*cl(ar|\b)/],
+  ['barisax', 'Baritone Sax', 'sax', /\bbar(i|itone)?\.?\s*sax|\bbari\b|\bb\.\s*sax/],
+  ['altosax', 'Alto Sax', 'sax', /\balto\s*sax|\ba\.?\s*sax|\balto\b(?!\s*(clar|fl|horn))/],
+  ['tenorsax', 'Tenor Sax', 'sax', /\btenor\s*sax|\bt\.?\s*sax|\btenor\b(?!\s*(tromb|tbn|horn|drum))/],
+  ['sopranosax', 'Soprano Sax', 'sax', /\bsop(rano)?\.?\s*sax/],
+  ['basstrombone', 'Bass Trombone', 'tbn', /\bbass\s*(trombone|tbn|trb)/],
+  ['bass', 'Bass', 'rhythm', /\b(bass\s*guitar|electric\s*bass|double\s*bass|string\s*bass|upright\s*bass|acoustic\s*bass|contrabass)/],
+  ['piccolo', 'Piccolo', 'flute', /\bpicc/],
+  ['flute', 'Flute', 'flute', /\bflute|\bfl\b/],
+  ['oboe', 'Oboe', 'flute', /\boboe|\bob\b/],
+  ['bassoon', 'Bassoon', 'flute', /\bbassoon|\bbsn\b/],
+  ['clarinet', 'Clarinet', 'clar', /\bclar|\bcl\b/],
+  ['trumpet', 'Trumpet', 'tpt', /\btrumpet|\btpt|\btrp|\bcornet/],
+  ['horn', 'Horn', 'low', /\bhorn|\bhn\b/],
+  ['trombone', 'Trombone', 'tbn', /\btrombone|\btbn|\btrb|\bbone\b/],
+  ['euphonium', 'Euphonium', 'low', /\beuph|\bbaritone\b/],
+  ['tuba', 'Tuba', 'low', /\btuba|\bsousaphone/],
+  ['guitar', 'Guitar', 'rhythm', /\bguitar|\bgtr/],
+  ['piano', 'Piano', 'rhythm', /\bpiano|\bkeyboard|\bkeys\b|\bpno/],
+  ['bass', 'Bass', 'rhythm', /\bbass\b/],
+  ['drums', 'Drums', 'rhythm', /\bdrum|\bkit\b/],
+  ['mallets', 'Mallets', 'rhythm', /\bvibes|\bvibraphone|\bmallet|\bglock|\bxylo|\bmarimba/],
+  ['percussion', 'Percussion', 'rhythm', /\bperc|\btimp/],
+  ['violin', 'Violin', 'other', /\bviolin|\bvln/], ['viola', 'Viola', 'other', /\bviola|\bvla/], ['cello', 'Cello', 'other', /\bcello|\bvc\b/],
+  ['voice', 'Voice', 'other', /\bvoice|\bvocal|\bsinger/],
+];
+// sections keep one colour everywhere on the director's dashboard
+const SECTIONS = [
+  { key: 'sax', name: 'Saxophones' }, { key: 'tpt', name: 'Trumpets' }, { key: 'tbn', name: 'Trombones' }, { key: 'rhythm', name: 'Rhythm' },
+  { key: 'flute', name: 'Flutes and double reeds' }, { key: 'clar', name: 'Clarinets' }, { key: 'low', name: 'Horns and low brass' }, { key: 'other', name: 'Other parts' },
+];
+const SCORE_ORDER = ['piccolo', 'flute', 'oboe', 'bassoon', 'clarinet', 'bassclarinet', 'sopranosax', 'altosax', 'tenorsax', 'barisax', 'trumpet', 'horn', 'trombone', 'basstrombone', 'euphonium', 'tuba', 'guitar', 'piano', 'bass', 'drums', 'percussion', 'mallets', 'violin', 'viola', 'cello', 'voice'];
+function partIdOf(name) {
+  let s = ' ' + String(name || '').toLowerCase().replace(/♭/g, 'b').replace(/[_()\[\],/]+/g, ' ') + ' ';
+  s = s.replace(/\bin\s+[a-g](b|#| flat| sharp)?\b/g, ' ').replace(/\b[be]b\b/g, ' ').replace(/\s+/g, ' ');
+  let fam = null;
+  for (const f of PART_FAMILIES) if (f[3].test(s)) { fam = f; break; }
+  let num = null;
+  const m = /\b(1st|first|lead)\b/.test(s) ? 1 : /\b(2nd|second)\b/.test(s) ? 2 : /\b(3rd|third)\b/.test(s) ? 3 : /\b(4th|fourth)\b/.test(s) ? 4 : /\b(5th|fifth)\b/.test(s) ? 5 : null;
+  if (m) num = m; else { const d = /\b([1-9])\b/.exec(s); if (d) num = +d[1]; else { const r = /\b(iv|iii|ii|i|v)\b/.exec(s); if (r) num = { i: 1, ii: 2, iii: 3, iv: 4, v: 5 }[r[1]]; } }
+  return { fam: fam ? fam[0] : null, num, nice: fam ? fam[1] + (num ? ' ' + num : '') : '', section: fam ? fam[2] : 'other' };
+}
+const sectionOf = name => partIdOf(name).section;
+const partSlug = name => String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'part';
+function sortParts(parts) { // score order: reeds, brass, rhythm
+  const rank = p => { const id = partIdOf(p.name), i = SCORE_ORDER.indexOf(id.fam); return (i < 0 ? 99 : i) * 10 + (id.num || 0); };
+  return parts.map((p, i) => [rank(p), i, p]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);
+}
+// Give each band part the matching part in a chart. Chart parts nobody plays yet become new band parts.
+function autoMap(bandParts, xmlNames) {
+  const ids = xmlNames.map(partIdOf), map = {}, used = new Set();
+  const pick = b => {
+    let c = ids.map((id, i) => [id, i]).filter(x => x[0].fam === b.fam);
+    if (!c.length) return null;
+    const exact = c.find(x => x[0].num === b.num) || (b.num === 1 ? c.find(x => x[0].num == null) : null) || (b.num == null ? c.slice().sort((x, y) => (x[0].num || 0) - (y[0].num || 0))[0] : null);
+    if (exact) return exact[1];
+    const bare = c.find(x => x[0].num == null); return bare ? bare[1] : null; // "Tenor Sax" in the chart serves Tenor Sax 1 and 2
+  };
+  for (const p of bandParts) { const b = partIdOf(p.name); if (!b.fam) { const i = xmlNames.findIndex(n => n && n.trim().toLowerCase() === p.name.trim().toLowerCase()); if (i >= 0) { map[p.key] = i; used.add(i); } continue; } const i = pick(b); if (i != null) { map[p.key] = i; used.add(i); } }
+  // a bass trombone part goes to the lowest trombone chair when the band has no bass trombone of its own
+  const bt = ids.findIndex((id, i) => id.fam === 'basstrombone' && !used.has(i));
+  if (bt >= 0) { const tb = bandParts.filter(p => partIdOf(p.name).fam === 'trombone' && map[p.key] == null).sort((a, b) => (partIdOf(b.name).num || 0) - (partIdOf(a.name).num || 0))[0]; if (tb) { map[tb.key] = bt; used.add(bt); } }
+  const added = [], unknown = [], keys = new Set(bandParts.map(p => p.key));
+  ids.forEach((id, i) => {
+    if (used.has(i)) return;
+    const raw = (xmlNames[i] || '').trim(), name = id.nice || (/^(part|staff)\b/i.test(raw) ? '' : raw);
+    if (!name) { unknown.push(i); return; }
+    let key = partSlug(name); while (keys.has(key)) key += 'x'; keys.add(key);
+    added.push({ key, name }); map[key] = i;
+  });
+  return { map, added, unknown };
+}
+
+/* ---------- student side ---------- */
+const Band = {
+  joining: null, err: '', busy: false, formOpen: false, paused: false, timer: null,
+  list() { return Store.data.bands || (Store.data.bands = []); },
+  outbox() { return Store.data.outbox || (Store.data.outbox = []); },
+
+  async join(code) {
+    code = String(code || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
+    if (code.length < 6) { this.err = 'Band codes have six letters and numbers.'; this.render(); return; }
+    this.busy = true; this.err = ''; this.render();
+    try {
+      const j = await Api.call('join', { code });
+      const have = this.list().find(m => m.id === j.band.id);
+      if (have) { Object.assign(have, { code, name: j.band.name, parts: j.band.parts, charts: j.band.charts }); Store.save(); this.formOpen = false; toast('You are already in ' + j.band.name + '.'); }
+      else this.joining = { code, band: j.band };
+    } catch (e) { this.err = e.message; }
+    this.busy = false; this.render();
+  },
+  choose(key) {
+    const j = this.joining; if (!j) return;
+    const part = j.band.parts.find(p => p.key === key); if (!part) return;
+    const m = j.member || { id: j.band.id }; if (!j.member) this.list().push(m);
+    Object.assign(m, { code: j.code, name: j.band.name, parts: j.band.parts, charts: j.band.charts, partKey: part.key, partName: part.name });
+    Store.save(); this.joining = null; this.formOpen = false; this.sync(); this.render();
+    toast('You are in ' + m.name + ' on ' + part.name + '.');
+  },
+  changePart(id) { const m = this.list().find(x => x.id === id); if (m) { this.joining = { code: m.code, band: { id: m.id, name: m.name, parts: m.parts, charts: m.charts }, member: m }; this.render(); } },
+  leave(id, btn) {
+    if (btn.dataset.armed !== '1') { btn.dataset.armed = '1'; btn.textContent = 'Press again to leave'; setTimeout(() => { btn.dataset.armed = ''; btn.textContent = 'Leave band'; }, 3500); return; }
+    Store.data.bands = this.list().filter(m => m.id !== id); Store.save(); this.sync(); this.render();
+  },
+  async refresh() { // pick up new charts each time the app opens
+    for (const m of this.list().slice()) {
+      try {
+        const j = await Api.call('join', { code: m.code });
+        Object.assign(m, { name: j.band.name, parts: j.band.parts, charts: j.band.charts });
+        const p = m.parts.find(x => x.key === m.partKey); if (p) m.partName = p.name; else m.partGone = true;
+      } catch (e) { if (e.status === 404) m.closed = true; }
+    }
+    Store.save(); this.sync(); this.render();
+  },
+  entries(m) {
+    return (m.charts || []).map(c => ({ id: 'bc-' + c.id, kind: 'band', title: c.title, composer: c.composer || '', bandId: m.id, bandName: m.name, code: m.code, chartId: c.id, rev: c.rev, partKey: m.partKey, partName: m.partName, xmlIndex: c.map && c.map[m.partKey] != null ? c.map[m.partKey] : null, partNames: c.partNames || [], say: c.note || '', added: c.added }));
+  },
+  sync() { S.bandLib = this.list().flatMap(m => this.entries(m)); },
+
+  render() {
+    const host = $('#bandShelf'); if (!host) return;
+    const list = this.list(), j = this.joining;
+    const form = `<form class="join-form" id="joinForm"><input id="joinCode" maxlength="8" autocomplete="off" autocapitalize="characters" spellcheck="false" placeholder="Band code" aria-label="Band code"><button type="submit" class="btn primary"${this.busy ? ' disabled' : ''}>${this.busy ? 'Checking…' : 'Join band'}</button></form>${this.err ? `<p class="join-err" role="alert">${esc(this.err)}</p>` : ''}`;
+    if (j) {
+      const groups = SECTIONS.map(s => ({ s, parts: sortParts(j.band.parts).filter(p => sectionOf(p.name) === s.key) })).filter(g => g.parts.length);
+      host.innerHTML = `<div class="join-card"><div><h2>Which part do you play in ${esc(j.band.name)}?</h2><p>Your choice is remembered on this device. You can change it later.</p></div>
+        ${groups.length ? groups.map(g => `<div class="part-pick"><span class="sec-name"><i class="sw sec-${g.s.key}"></i>${esc(g.s.name)}</span><div>${g.parts.map(p => `<button type="button" class="chip" data-part="${esc(p.key)}">${esc(p.name)}</button>`).join('')}</div></div>`).join('') : '<p class="muted">This band has no parts yet. Ask your director to add a chart first.</p>'}
+        <button type="button" class="link" id="joinCancel">Cancel</button></div>`;
+      return;
+    }
+    if (!list.length) {
+      host.innerHTML = `<div class="join-card"><div><h2>Your band</h2><p>Enter the band code from your director and choose your part. The charts set for your part appear here.</p></div>${form}</div>`;
+      return;
+    }
+    host.innerHTML = list.map(m => {
+      const es = this.entries(m), mine = es.filter(e => e.xmlIndex != null), other = es.filter(e => e.xmlIndex == null);
+      const row = e => { const best = bestScore(e.id); return `<li class="piece" data-id="${esc(e.id)}" tabindex="0" role="button" aria-label="Open ${esc(e.title)}"><div class="ring ${best == null ? 'empty' : ''}">${best == null ? 'Not<br>played' : ringSvg(best) + best}</div><div class="piece-main"><div class="piece-name">${esc(e.title)}</div>${e.composer ? `<div class="piece-meta">${esc(e.composer)}</div>` : ''}${e.say ? `<div class="piece-parts">${esc(e.say)}</div>` : ''}</div><div class="piece-side"><span class="level yours">${esc(e.xmlIndex != null ? m.partName : 'No ' + m.partName + ' part')}</span></div></li>`; };
+      return `<div class="band-block"><div class="shelf-head"><div class="band-title"><h2>${esc(m.name)}</h2><span class="part-tag"><i class="sw sec-${sectionOf(m.partName)}"></i>${esc(m.partName)}</span></div>
+        <div class="band-acts"><button type="button" class="link" data-change="${esc(m.id)}">Change part</button><button type="button" class="link" data-leave="${esc(m.id)}">Leave band</button></div></div>
+        ${m.closed ? '<p class="join-err">This band code has stopped working. Ask your director for the new one.</p>' : ''}${m.partGone ? '<p class="join-err">Your part is no longer in this band. Choose your part again.</p>' : ''}
+        <ul class="pieces">${mine.length ? mine.map(row).join('') : `<li class="empty-row">No charts for ${esc(m.partName)} yet. They appear here as soon as your director adds one.</li>`}</ul>
+        ${other.length ? `<details class="other-charts"><summary>${other.length} other ${other.length === 1 ? 'chart' : 'charts'} in this band</summary><ul class="pieces">${other.map(row).join('')}</ul></details>` : ''}</div>`;
+    }).join('') + `<p class="fine band-fine">Your director sees practice time and scores for your part, not your name. Recordings never leave this device.${this.paused ? ' Results are paused for the rest of this month; your practice still counts on this device.' : ''} ${this.formOpen ? '' : '<button type="button" class="link" id="joinMore">Join another band</button>'}</p>${this.formOpen ? `<div class="join-card slim">${form}</div>` : ''}`;
+  },
+  bind() {
+    const host = $('#bandShelf');
+    host.addEventListener('submit', e => { e.preventDefault(); this.join($('#joinCode').value); });
+    host.addEventListener('input', e => { if (e.target.id === 'joinCode') e.target.value = e.target.value.toUpperCase(); });
+    host.addEventListener('click', e => {
+      const t = e.target.closest('button, li.piece'); if (!t) return;
+      if (t.dataset.part) this.choose(t.dataset.part);
+      else if (t.id === 'joinCancel') { this.joining = null; this.render(); }
+      else if (t.id === 'joinMore') { this.formOpen = true; this.err = ''; this.render(); $('#joinCode').focus(); }
+      else if (t.dataset.change) this.changePart(t.dataset.change);
+      else if (t.dataset.leave) this.leave(t.dataset.leave, t);
+      else if (t.classList.contains('piece')) { const en = S.bandLib.find(x => x.id === t.dataset.id); if (en) openPiece(en); }
+    });
+    host.addEventListener('keydown', e => { if ((e.key === 'Enter' || e.key === ' ') && e.target.classList.contains('piece')) { e.preventDefault(); e.target.click(); } });
+    document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'hidden') this.flush(true); });
+    window.addEventListener('pagehide', () => this.flush(true));
+  },
+
+  /* results: sent by part, never with a name */
+  record(entry, res, full) {
+    if (entry.xmlIndex == null || !S.part || S.part.index !== entry.xmlIndex) return; // only their own part counts
+    const o = S.doc.occ, a = o[res.firstOcc], b = o[res.lastOcc];
+    const acc = new Map();
+    for (const [k, v] of res.bars) { const no = o[k].number | 0, c = acc.get(no) || [no, 0, 0]; c[1] += Math.round((v.n - v.pts) * 2); c[2] += v.n; acc.set(no, c); }
+    const box = this.outbox();
+    box.push({ code: entry.code, part: entry.partKey, chart: entry.chartId, s: res.score, tempo: Math.round(res.rate * 100), full: !!full, ts: Date.now(), secs: a && b ? Math.max(1, Math.round((b.t1 - a.t0) / res.rate)) : 0, bars: [...acc.values()] });
+    if (box.length > 80) box.splice(0, box.length - 80);
+    Store.save();
+    clearTimeout(this.timer); this.timer = setTimeout(() => this.flush(), 75000);
+  },
+  async flush(leaving) {
+    clearTimeout(this.timer);
+    const box = this.outbox(); if (!box.length || this.sending) return;
+    this.sending = true;
+    const groups = new Map();
+    for (const it of box) { const k = it.code + '|' + it.part; if (!groups.has(k)) groups.set(k, []); groups.get(k).push(it); }
+    for (const items of groups.values()) {
+      try {
+        const j = await Api.call('results', { code: items[0].code, part: items[0].part, items: items.slice(0, 40).map(({ chart, s, tempo, full, ts, secs, bars }) => ({ chart, s, tempo, full, ts, secs, bars })) }, leaving);
+        if (j.paused) this.paused = true;
+        const sent = new Set(items.slice(0, 40)); Store.data.outbox = this.outbox().filter(x => !sent.has(x)); Store.save();
+      } catch (e) {
+        if (e.status === 404 || e.status === 400) { const dead = new Set(items); Store.data.outbox = this.outbox().filter(x => !dead.has(x)); Store.save(); }
+        else if (!leaving) { clearTimeout(this.timer); this.timer = setTimeout(() => this.flush(), 30000); }
+      }
+    }
+    this.sending = false;
+  },
+};

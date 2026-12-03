@@ -1,0 +1,269 @@
+/* ============================================================
+   director.js — the director's desk: bands, band codes, dropping
+   a chart in, matching its parts to the band, and the dashboard
+   ============================================================ */
+const LINEUPS = {
+  stage: ['Alto Sax 1', 'Alto Sax 2', 'Tenor Sax 1', 'Tenor Sax 2', 'Baritone Sax', 'Trumpet 1', 'Trumpet 2', 'Trumpet 3', 'Trumpet 4', 'Trombone 1', 'Trombone 2', 'Trombone 3', 'Trombone 4', 'Guitar', 'Piano', 'Bass', 'Drums'],
+  concert: ['Flute 1', 'Flute 2', 'Oboe', 'Bassoon', 'Clarinet 1', 'Clarinet 2', 'Clarinet 3', 'Bass Clarinet', 'Alto Sax 1', 'Alto Sax 2', 'Tenor Sax', 'Baritone Sax', 'Trumpet 1', 'Trumpet 2', 'Trumpet 3', 'Horn 1', 'Horn 2', 'Trombone 1', 'Trombone 2', 'Euphonium', 'Tuba', 'Percussion'],
+  empty: [],
+};
+const TOKEN_KEY = 'firstchair.director';
+
+// Read dropped files into one chart. A combined PDF, separate part PDFs, MusicXML and MIDI all work.
+async function filesToChart(files, say) {
+  const pdfItems = [], sources = [], problems = []; let title = '', composer = '';
+  for (const f of files) {
+    const ext = (f.name.split('.').pop() || '').toLowerCase(), base = f.name.replace(/\.[^.]+$/, '');
+    try {
+      if (ext === 'pdf') {
+        say('Reading ' + f.name + '…');
+        const conv = await readPdfScore(await f.arrayBuffer());
+        if (conv.kind === 'ok') conv.items.forEach(it => { if (!it.name) it.name = conv.items.length === 1 ? base : 'Part on page ' + it.firstPage + (files.length > 1 ? ' of ' + base : ''); if (!it.meta.title) it.meta.title = base; pdfItems.push(it); });
+        else problems.push(conv.kind === 'scan' ? f.name + ' is a scan (pictures of the pages), so the notes in it cannot be read. Use the PDF saved from the notation program, or a MusicXML file.' : f.name + ' has no music notation that could be read.');
+      } else {
+        let xml;
+        if (ext === 'mid' || ext === 'midi') xml = modelToMusicXML(midiToModel(await f.arrayBuffer(), f.name));
+        else if (ext === 'mxl') xml = await unzipMxl(await f.arrayBuffer());
+        else if (ext === 'xml' || ext === 'musicxml') xml = await f.text();
+        else throw new Error('only PDF, MusicXML (.musicxml, .xml, .mxl) and MIDI files can be read.');
+        const meta = parseXmlMeta(xml);
+        sources.push({ xml, partNames: meta.partNames.length ? meta.partNames : ['Part'], bars: (xml.split('</part>')[0].match(/<measure\b/g) || []).length, check: [] });
+        title = title || meta.title || base; composer = composer || meta.composer || '';
+      }
+    } catch (e) { problems.push(f.name + ': ' + (e.message === 'offline' ? 'this file type needs an internet connection the first time.' : e.message)); }
+  }
+  let separate = false, counts = null;
+  const src = (score, meta) => { const e = pdfEntry(score, meta, 'x'); title = title || e.title; composer = composer || e.composer; return { xml: e.xml, partNames: e.partNames, bars: score.report.bars, check: [...new Set(score.report.flags.map(x => x.bar))].sort((a, b) => a - b) }; };
+  if (pdfItems.length === 1) { const it = pdfItems[0]; sources.push(src(it.score, Object.assign({}, it.meta, { partNames: it.score.parts.map((p, i) => it.meta.partNames[i] || (it.score.parts.length === 1 ? it.name : '')) }))); }
+  else if (pdfItems.length) {
+    const merged = PS.combine(pdfItems);
+    if (merged.same) sources.push(src(merged.score, merged.meta));
+    else { separate = true; counts = merged.counts; for (const it of pdfItems) sources.push(src(it.score, Object.assign({}, it.meta, { partNames: it.score.parts.map((p, k) => it.meta.partNames[k] || it.name || '') }))); }
+  }
+  return { title: title || 'Untitled', composer, note: '', sources, separate, counts, problems };
+}
+
+const Desk = {
+  token: null, status: null, data: null, bandId: null, tab: 'dashboard', pending: null, editing: null, newBand: false, reading: '', err: '', busy: false, loadedAt: 0, timer: null, bound: false,
+
+  band() { return this.data && (this.data.bands.find(b => b.id === this.bandId && !b.archived) || this.data.bands.find(b => !b.archived)) || null; },
+  async call(op, data) {
+    try { return await Api.call(op, Object.assign({ token: this.token }, data || {})); }
+    catch (e) { if (e.status === 401) { this.token = null; try { localStorage.removeItem(TOKEN_KEY); } catch (x) { } this.render(); } throw e; }
+  },
+  async show() {
+    leavePiece(); setView('director'); try { history.replaceState(null, '', '#director'); } catch (e) { }
+    if (!this.bound) { this.bind(); this.bound = true; }
+    try { this.token = this.token || localStorage.getItem(TOKEN_KEY); } catch (e) { }
+    this.render();
+    if (!this.status) {
+      try { const r = await fetch('api/fc', { cache: 'no-store' }); this.status = await r.json(); if (!this.status || !this.status.ok) throw 0; }
+      catch (e) { this.status = { storage: 'off' }; }
+    }
+    if (this.status.setup && this.token) await this.load(true);
+    this.render();
+    clearInterval(this.timer);
+    this.timer = setInterval(() => { if (S.view !== 'director') { clearInterval(this.timer); return; } if (this.token && this.data && this.tab === 'dashboard' && !Dash.sample && document.visibilityState === 'visible') this.load(true).then(() => this.renderBody()); }, 120000);
+  },
+  async load(quiet) {
+    try { const j = await this.call('dir.get'); this.data = j; this.loadedAt = Date.now(); if (!this.band()) this.bandId = null; const b = this.band(); if (b) this.bandId = b.id; }
+    catch (e) { if (!quiet) toast(e.message); }
+  },
+  keep(band) { // put a changed band back into what we hold
+    if (!band) return; const i = this.data.bands.findIndex(b => b.id === band.id);
+    if (i >= 0) this.data.bands[i] = band; else this.data.bands.push(band);
+  },
+
+  /* ---------- drawing ---------- */
+  render() {
+    const host = $('#director'); if (!host) return;
+    const st = this.status, wrap = h => { host.innerHTML = `<div class="desk">${h}</div><div class="dash-tip" id="dashTip" hidden></div>`; };
+    const gate = (title, body) => wrap(`<div class="gate"><h1>${title}</h1>${body}${this.err ? `<p class="join-err" role="alert">${esc(this.err)}</p>` : ''}</div>`);
+    if (!st) return wrap('<div class="gate"><p class="muted">Opening the director’s desk…</p></div>');
+    if (st.storage === 'off' && this.demo) { // a look at the dashboard in a copy with no band library behind it
+      wrap(`<div class="desk-top"><h1>Director’s desk</h1><button type="button" class="link" data-act="demo-off">Close the sample</button></div><div class="band-head"><div><h2>Sample Stage Band</h2><p class="muted">17 parts, 3 charts</p></div><div class="code-wrap"><span class="code-label">Band code</span><div class="code-box">SAMPLE</div></div></div><div id="deskBody" class="dash"></div>`);
+      const d = new Date(), today = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+      Dash.sample = true; Dash.render($('#deskBody'), { id: 'demo', name: 'Sample Stage Band', parts: [], charts: [] }, null, today); this.demoToday = today; return;
+    }
+    if (st.storage === 'off') return gate('Director’s desk', '<p>The band library is not switched on in this copy of First Chair. On the First Chair website this is where you add bands, drop charts in for each part and watch practice come in.</p><button type="button" class="btn primary" data-act="demo" style="justify-self:start">See the dashboard with sample data</button>');
+    if (st.storage === 'none') return gate('Director’s desk', '<p>The band library has no storage connected yet, so charts cannot be saved. Once storage is connected on the hosting side, this page will ask you to set a passcode.</p>');
+    if (!st.setup) return gate('Set your director passcode', `<p>This passcode opens the director’s desk: adding charts, band codes and the dashboard. Choose one only you know, at least 8 characters. Students never need it.</p>
+      <form class="gate-form" data-form="setup"><label>Passcode<input type="password" name="p1" autocomplete="new-password" minlength="8" required></label><label>Passcode again<input type="password" name="p2" autocomplete="new-password" minlength="8" required></label><button type="submit" class="btn primary"${this.busy ? ' disabled' : ''}>Set passcode</button></form>`);
+    if (!this.token) return gate('Director’s desk', `<p>Enter your director passcode.</p><form class="gate-form" data-form="login"><label>Passcode<input type="password" name="p1" autocomplete="current-password" required></label><button type="submit" class="btn primary"${this.busy ? ' disabled' : ''}>Open the desk</button></form>`);
+    if (!this.data) return wrap('<div class="gate"><p class="muted">Loading your bands…</p></div>');
+
+    const live = this.data.bands.filter(b => !b.archived), gone = this.data.bands.filter(b => b.archived), band = this.band();
+    const newForm = `<form class="new-band" data-form="newband"><label>Band name<input name="name" maxlength="60" required placeholder="Senior Stage Band"></label><label>Start with<select name="lineup"><option value="stage">A stage band line-up</option><option value="concert">A concert band line-up</option><option value="empty">No parts (they come from the first chart)</option></select></label><button type="submit" class="btn primary"${this.busy ? ' disabled' : ''}>Make the band</button>${live.length ? '<button type="button" class="link" data-act="newband-cancel">Cancel</button>' : ''}</form>`;
+    const u = this.data.usage;
+    wrap(`<div class="desk-top"><h1>Director’s desk</h1><button type="button" class="link" data-act="signout">Sign out</button></div>
+      <div class="band-tabs">${live.map(b => `<button type="button" class="chip" data-band="${esc(b.id)}" aria-pressed="${band && b.id === band.id && !this.newBand}">${esc(b.name)}</button>`).join('')}<button type="button" class="chip add" data-act="newband" aria-pressed="${this.newBand || !live.length}">New band</button></div>
+      ${this.newBand || !live.length ? `<div class="card-plain">${live.length ? '' : '<p>Make your first band. Each band gets its own code for students and its own charts.</p>'}${newForm}</div>` : ''}
+      ${band && !this.newBand ? `<div class="band-head"><div><h2>${esc(band.name)}</h2><p class="muted">${band.parts.length} ${band.parts.length === 1 ? 'part' : 'parts'}, ${band.charts.filter(c => !c.archived).length} ${band.charts.filter(c => !c.archived).length === 1 ? 'chart' : 'charts'}</p></div>
+        <div class="code-wrap"><span class="code-label">Band code</span><div class="code-box" aria-label="Band code ${esc(band.code.split('').join(' '))}">${esc(band.code)}</div><button type="button" class="btn small" data-act="copylink">Copy student link</button></div></div>
+        <div class="seg desk-seg" role="group" aria-label="Section of the desk">${[['dashboard', 'Dashboard'], ['charts', 'Charts'], ['parts', 'Parts and settings']].map(([k, l]) => `<button type="button" data-tab="${k}" aria-pressed="${this.tab === k}">${l}</button>`).join('')}</div>
+        <div id="deskBody"></div>` : ''}
+      ${gone.length ? `<details class="archived"><summary>${gone.length} archived ${gone.length === 1 ? 'band' : 'bands'}</summary>${gone.map(b => `<div class="arch-row"><span>${esc(b.name)}</span><button type="button" class="btn small" data-act="band-restore" data-id="${esc(b.id)}">Restore</button><button type="button" class="btn small danger" data-act="band-delete" data-id="${esc(b.id)}">Delete for good</button></div>`).join('')}</details>` : ''}
+      <p class="fine desk-fine">Results saved this month: ${u.writes} of the ${u.cap.toLocaleString()} the free storage allows. If that runs out, charts keep working and results pause until next month. No student names are stored anywhere.</p>
+      <input type="file" id="deskFile" hidden multiple accept=".musicxml,.xml,.mxl,.mid,.midi,.pdf,application/pdf,audio/midi">`);
+    if (band && !this.newBand) this.renderBody();
+  },
+  renderBody() {
+    if (this.demo && this.status && this.status.storage === 'off') { this.render(); return; }
+    const host = $('#deskBody'), band = this.band(); if (!host || !band) return;
+    if (this.tab === 'dashboard') { host.className = 'dash'; Dash.render(host, band, this.data.results[band.id], this.data.today); const up = $('#dashUpdated'); if (up) up.textContent = 'Updated ' + new Date(this.loadedAt).toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' }); return; }
+    host.className = '';
+    if (this.tab === 'charts') host.innerHTML = this.chartsHtml(band); else host.innerHTML = this.partsHtml(band);
+  },
+  mapTable(rows, opts) {
+    return `<table class="map"><thead><tr><th>Band part</th><th>Plays this part from the chart</th></tr></thead><tbody>${rows.map((r, i) => `<tr><td><i class="sw sec-${sectionOf(r.name)}"></i>${esc(r.name)}${r.isNew ? ' <span class="level yours">new part</span>' : ''}</td><td><select data-row="${i}" aria-label="Chart part for ${esc(r.name)}"><option value="">Not in this chart</option>${opts.map((o, k) => `<option value="${k}"${String(r.sel) === String(k) ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>`;
+  },
+  chartsHtml(band) {
+    const p = this.pending, res = this.data.results[band.id] || { charts: {} };
+    let review = '';
+    if (this.reading) review = `<div class="review"><p><span class="spin"></span> ${esc(this.reading)}</p></div>`;
+    else if (p) {
+      const checks = [...new Set(p.sources.flatMap(s => s.check))], bars = Math.max(0, ...p.sources.map(s => s.bars)), unused = p.opts.filter((o, k) => !p.rows.some(r => String(r.sel) === String(k)));
+      review = `<div class="review">${p.problems.map(x => `<p class="join-err">${esc(x)}</p>`).join('')}
+        ${p.sources.length ? `<h3>Check the parts, then publish</h3>
+        <div class="review-fields"><label>Title<input data-pend="title" value="${esc(p.title)}" maxlength="120"></label><label>Note to students (optional)<input data-pend="note" value="${esc(p.note)}" maxlength="400" placeholder="Bars 17 to 32 at 80% by Wednesday"></label></div>
+        <p class="read-line">Read ${p.opts.length} ${p.opts.length === 1 ? 'part' : 'parts'}, ${bars} bars. ${checks.length ? `<b>${checks.length} ${checks.length === 1 ? 'bar does' : 'bars do'} not add up to the time signature</b> (${checks.slice(0, 14).join(', ')}${checks.length > 14 ? '…' : ''}), so compare ${checks.length === 1 ? 'it' : 'them'} with the printed part after publishing.` : 'Every bar adds up to the time signature.'}</p>
+        ${p.separate ? `<p class="read-line"><b>The parts have different numbers of bars</b> (${p.counts.join(', ')}), so they cannot be lined up as one chart. Each part will be published on its own, without the rest of the band behind it. A part with a different count from the others has probably been misread.</p>` : ''}
+        ${this.mapTable(p.rows, p.opts)}
+        ${unused.length ? `<p class="read-line">Not given to anyone yet: ${esc(unused.map(o => o.label).join(', '))}.</p>` : ''}
+        <div class="review-acts"><button type="button" class="btn primary" data-act="publish"${this.busy ? ' disabled' : ''}>${this.busy ? 'Publishing…' : 'Publish to ' + esc(band.name)}</button><button type="button" class="btn" data-act="discard">Discard</button></div>` : '<div class="review-acts"><button type="button" class="btn" data-act="discard">Close</button></div>'}</div>`;
+    }
+    const row = c => {
+      const cr = res.charts[c.id], played = cr ? Object.keys(cr.parts).length : 0, assigned = Object.keys(c.map || {}).length;
+      const bs = cr ? Object.values(cr.parts).filter(x => x.best != null).map(x => x.best) : [], avg = bs.length ? Math.round(bs.reduce((a, b) => a + b, 0) / bs.length) : null;
+      const edit = this.editing === c.id ? `<div class="edit"><div class="review-fields"><label>Title<input data-edit="title" value="${esc(c.title)}" maxlength="120"></label><label>Note to students<input data-edit="note" value="${esc(c.note || '')}" maxlength="400"></label></div>${this.mapTable(this.editRows, c.partNames.map(n => ({ label: n })))}<div class="review-acts"><button type="button" class="btn primary" data-act="edit-save" data-id="${esc(c.id)}">Save</button><button type="button" class="btn" data-act="edit-cancel">Cancel</button><button type="button" class="btn danger" data-act="clear" data-id="${esc(c.id)}">Clear this chart’s results</button></div></div>` : '';
+      return `<li class="chart-row"><div class="chart-main"><div class="piece-name">${esc(c.title)}</div><div class="piece-meta">${esc([c.composer, 'added ' + new Date(c.added).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }), assigned + ' of ' + band.parts.length + ' parts have it'].filter(Boolean).join(' · '))}</div>${c.note ? `<div class="piece-parts">Note: ${esc(c.note)}</div>` : ''}
+        <div class="chart-stat">${played ? `${played} ${played === 1 ? 'part has' : 'parts have'} played it${avg != null ? ', average best full run ' + avg + '%' : ''}` : 'Nobody has played it yet'}${c.check && c.check.length ? ` · ${c.check.length} ${c.check.length === 1 ? 'bar' : 'bars'} to check against the print (${c.check.slice(0, 8).join(', ')}${c.check.length > 8 ? '…' : ''})` : ''}</div></div>
+        <div class="chart-acts"><button type="button" class="btn small" data-act="open" data-id="${esc(c.id)}">Open</button><button type="button" class="btn small" data-act="edit" data-id="${esc(c.id)}">Edit</button><button type="button" class="btn small" data-act="archive" data-id="${esc(c.id)}">Archive</button></div>${edit}</li>`;
+    };
+    const live = band.charts.filter(c => !c.archived), old = band.charts.filter(c => c.archived);
+    return `<div class="dropzone desk-drop" id="deskDrop"><div><h2>Drop a chart here</h2><p>One PDF with every part in it, the separate part PDFs together, or a MusicXML or MIDI file. Or <button type="button" class="link" data-act="choose">choose files</button>. First Chair reads the parts, matches them to ${esc(band.name)}, and each student sees their own.</p></div><p class="fine">PDFs need to be the ones saved from a notation program. Scans cannot be read.</p></div>
+      ${review}
+      <ul class="pieces chart-list">${live.length ? live.map(row).join('') : '<li class="empty-row">No charts yet. Drop one in above.</li>'}</ul>
+      ${old.length ? `<details class="archived"><summary>${old.length} archived ${old.length === 1 ? 'chart' : 'charts'}</summary>${old.map(c => `<div class="arch-row"><span>${esc(c.title)}</span><button type="button" class="btn small" data-act="restore" data-id="${esc(c.id)}">Restore</button><button type="button" class="btn small danger" data-act="delete" data-id="${esc(c.id)}">Delete for good</button></div>`).join('')}</details>` : ''}`;
+  },
+  partsHtml(band) {
+    const groups = SECTIONS.map(s => ({ s, parts: sortParts(band.parts).filter(p => sectionOf(p.name) === s.key) })).filter(g => g.parts.length);
+    return `<section class="panel"><div class="panel-head"><h3>Parts</h3><span class="panel-sub">Students choose one of these when they join. New parts are also added when a chart brings them.</span></div>
+      ${groups.map(g => `<div class="part-pick"><span class="sec-name"><i class="sw sec-${g.s.key}"></i>${esc(g.s.name)}</span><div>${g.parts.map(p => `<span class="chip static">${esc(p.name)}<button type="button" class="x" data-act="part-remove" data-key="${esc(p.key)}" aria-label="Remove ${esc(p.name)}">×</button></span>`).join('')}</div></div>`).join('') || '<p class="muted">No parts yet.</p>'}
+      <form class="inline-form" data-form="addpart"><label>Add a part<input name="name" maxlength="40" placeholder="Trumpet 5" required></label><button type="submit" class="btn small">Add</button></form></section>
+      <section class="panel"><div class="panel-head"><h3>Band settings</h3></div>
+      <form class="inline-form" data-form="rename"><label>Band name<input name="name" maxlength="60" value="${esc(band.name)}" required></label><button type="submit" class="btn small">Save name</button></form>
+      <div class="setting"><div><b>Make a new band code</b><p class="muted">The old code stops working for anyone who has not joined yet. Students already in the band will need the new one.</p></div><button type="button" class="btn small" data-act="newcode">New code</button></div>
+      <div class="setting"><div><b>Archive this band</b><p class="muted">Hides the band and stops its code. You can restore it later.</p></div><button type="button" class="btn small" data-act="band-archive">Archive</button></div></section>`;
+  },
+
+  /* ---------- actions ---------- */
+  startReview(band, chart) {
+    const opts = chart.sources.flatMap((s, si) => s.partNames.map((n, i) => ({ label: n || 'Part ' + (i + 1), src: si, idx: i })));
+    const am = autoMap(band.parts, opts.map(o => o.label));
+    const rows = sortParts(band.parts.map(p => ({ key: p.key, name: p.name, isNew: false, sel: am.map[p.key] != null ? am.map[p.key] : '' })).concat(am.added.map(p => ({ key: p.key, name: p.name, isNew: true, sel: am.map[p.key] }))));
+    this.pending = Object.assign(chart, { opts, rows });
+  },
+  async drop(files) {
+    const band = this.band(); if (!band || !this.token || this.reading) return;
+    this.newBand = false; this.tab = 'charts'; this.pending = null; this.editing = null; this.reading = 'Reading the music…'; this.render();
+    try { const chart = await filesToChart(files, m => { this.reading = m; const el = $('.review p'); if (el) el.lastChild.textContent = ' ' + m; }); this.reading = ''; this.startReview(band, chart); }
+    catch (e) { this.reading = ''; console.error(e); toast('That could not be read: ' + e.message, 6000); }
+    this.renderBody(); const r = $('.review'); if (r) r.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+  },
+  async publish() {
+    const band = this.band(), p = this.pending; if (!band || !p || this.busy) return;
+    const rows = p.rows.filter(r => !r.isNew || r.sel !== ''), parts = rows.map(r => ({ key: r.key, name: r.name }));
+    this.busy = true; this.renderBody();
+    try {
+      let n = 0, last = null;
+      for (let si = 0; si < p.sources.length; si++) {
+        const s = p.sources[si], map = {};
+        for (const r of rows) { if (r.sel === '') continue; const o = p.opts[+r.sel]; if (o && o.src === si) map[r.key] = o.idx; }
+        if (p.separate && !Object.keys(map).length) continue;
+        const title = p.separate ? p.title + ' (' + s.partNames.filter(Boolean).join(', ') + ')' : p.title;
+        const j = await this.call('dir.chart', { bandId: band.id, parts: n === 0 ? parts : undefined, chart: { title, composer: p.composer, note: p.note, partNames: s.partNames, map, bars: s.bars, check: s.check }, gz: toBase64(await gzip(s.xml)) });
+        last = j.band; n++;
+      }
+      this.keep(last); this.pending = null;
+      toast(n ? 'Published. Students on those parts will see it the next time they open First Chair.' : 'Nothing was published: no band part was given a part from the chart.', 6000);
+    } catch (e) { toast(e.message, 6000); }
+    this.busy = false; this.render();
+  },
+  async chartChange(id, change, extra) {
+    const band = this.band();
+    try { const j = await this.call('dir.chart', Object.assign({ bandId: band.id, chart: Object.assign({ id }, change) }, extra || {})); this.keep(j.band); } catch (e) { toast(e.message, 6000); }
+    this.render();
+  },
+  async bandChange(band, body, after) {
+    this.busy = true;
+    try { const j = await this.call('dir.band', Object.assign({ band }, body || {})); if (j.band) this.keep(j.band); else this.data.bands = this.data.bands.filter(b => b.id !== band.id); if (after) after(j.band); } catch (e) { toast(e.message, 6000); }
+    this.busy = false; this.render();
+  },
+  armed(btn, label) { // destructive buttons take two presses
+    if (btn.dataset.armed === '1') return true;
+    btn.dataset.armed = '1'; const was = btn.textContent; btn.textContent = label || 'Press again to confirm'; setTimeout(() => { if (btn.isConnected) { btn.dataset.armed = ''; btn.textContent = was; } }, 3500); return false;
+  },
+  bind() {
+    const host = $('#director');
+    Dash.bindTips(host);
+    host.addEventListener('submit', async e => {
+      e.preventDefault(); const f = e.target, kind = f.dataset.form, v = n => (f.elements[n] ? f.elements[n].value : '');
+      if (kind === 'setup' || kind === 'login') {
+        if (kind === 'setup' && v('p1') !== v('p2')) { this.err = 'The two passcodes are different.'; this.render(); return; }
+        this.busy = true; this.err = ''; this.render();
+        try { const j = await Api.call(kind, { pass: v('p1') }); this.token = j.token; try { localStorage.setItem(TOKEN_KEY, j.token); } catch (x) { } this.status.setup = true; await this.load(); }
+        catch (x) { this.err = x.message; if (x.status === 409) this.status.setup = true; }
+        this.busy = false; this.render();
+      } else if (kind === 'newband') {
+        const parts = LINEUPS[v('lineup')].map(n => ({ key: partSlug(n), name: n }));
+        await this.bandChange({ name: v('name'), parts }, null, b => { this.bandId = b.id; this.newBand = false; this.tab = 'charts'; });
+      } else if (kind === 'addpart') { const b = this.band(), name = v('name').trim(); if (!name) return; let key = partSlug(name); while (b.parts.some(p => p.key === key)) key += 'x'; await this.bandChange({ id: b.id, parts: b.parts.concat([{ key, name }]) }); }
+      else if (kind === 'rename') { const b = this.band(); await this.bandChange({ id: b.id, name: v('name') }); }
+    });
+    host.addEventListener('change', e => {
+      const t = e.target;
+      if (t.id === 'deskFile') { const f = [...t.files]; t.value = ''; if (f.length) this.drop(f); }
+      else if (t.dataset.dash === 'chart') { Dash.chart = t.value; this.renderBody(); }
+      else if (t.dataset.row != null) { const rows = this.editing ? this.editRows : this.pending && this.pending.rows; if (rows) rows[+t.dataset.row].sel = t.value; if (!this.editing) this.renderBody(); }
+    });
+    host.addEventListener('input', e => {
+      const t = e.target;
+      if (t.dataset.pend && this.pending) this.pending[t.dataset.pend] = t.value;
+      else if (t.dataset.edit) (this.editVals || (this.editVals = {}))[t.dataset.edit] = t.value;
+    });
+    host.addEventListener('click', async e => {
+      const t = e.target.closest('button'); if (!t) return;
+      const band = this.band(), act = t.dataset.act, id = t.dataset.id;
+      if (t.dataset.band) { this.bandId = t.dataset.band; this.newBand = false; this.pending = null; this.editing = null; Dash.chart = null; this.render(); }
+      else if (t.dataset.tab) { this.tab = t.dataset.tab; this.editing = null; this.render(); if (this.tab === 'dashboard' && Date.now() - this.loadedAt > 5000) { await this.load(true); this.renderBody(); } }
+      else if (t.dataset.dash === 'range') { Dash.range = +t.dataset.n; this.renderBody(); }
+      else if (act === 'demo') { this.demo = true; Dash.grown = false; this.render(); }
+      else if (act === 'demo-off') { this.demo = false; Dash.sample = false; this.render(); }
+      else if (this.demo && t.dataset.dash === 'sample') { this.demo = false; Dash.sample = false; this.render(); }
+      else if (this.demo && t.dataset.dash === 'refresh') { }
+      else if (t.dataset.dash === 'sample') { Dash.sample = !Dash.sample; Dash.chart = null; Dash.grown = false; this.renderBody(); }
+      else if (t.dataset.dash === 'refresh') { await this.load(); this.renderBody(); }
+      else if (act === 'signout') { this.token = null; this.data = null; try { localStorage.removeItem(TOKEN_KEY); } catch (x) { } this.render(); }
+      else if (act === 'newband') { this.newBand = true; this.render(); const i = $('.new-band input'); if (i) i.focus(); }
+      else if (act === 'newband-cancel') { this.newBand = false; this.render(); }
+      else if (act === 'copylink') { const url = location.origin + location.pathname + '#join=' + band.code; try { await navigator.clipboard.writeText(url); toast('Student link copied. Post it in Canvas, or just give students the code.'); } catch (x) { toast(url, 9000); } }
+      else if (act === 'choose') $('#deskFile').click();
+      else if (act === 'publish') this.publish();
+      else if (act === 'discard') { this.pending = null; this.renderBody(); }
+      else if (act === 'open') { const c = band.charts.find(x => x.id === id); if (c) openPiece({ id: 'dc-' + c.id, kind: 'band', director: true, title: c.title, composer: c.composer || '', bandId: band.id, chartId: c.id, xmlIndex: null, partNames: c.partNames }); }
+      else if (act === 'edit') { const c = band.charts.find(x => x.id === id); this.editing = id; this.editVals = {}; this.editRows = sortParts(band.parts.map(p => ({ key: p.key, name: p.name, sel: c.map && c.map[p.key] != null ? c.map[p.key] : '' }))); this.renderBody(); }
+      else if (act === 'edit-cancel') { this.editing = null; this.renderBody(); }
+      else if (act === 'edit-save') { const map = {}; for (const r of this.editRows) if (r.sel !== '') map[r.key] = +r.sel; this.editing = null; await this.chartChange(id, Object.assign({ map }, this.editVals || {})); toast('Saved.'); }
+      else if (act === 'clear') { if (!this.armed(t, 'Press again to clear the results')) return; try { await this.call('dir.clear', { bandId: band.id, id }); await this.load(); toast('Results cleared for that chart.'); } catch (x) { toast(x.message); } this.editing = null; this.render(); }
+      else if (act === 'archive') await this.chartChange(id, { archived: true });
+      else if (act === 'restore') await this.chartChange(id, { archived: false });
+      else if (act === 'delete') { if (this.armed(t, 'Press again to delete for good')) await this.chartChange(id, {}, { remove: true }); }
+      else if (act === 'part-remove') { if (this.armed(t, 'Remove?')) await this.bandChange({ id: band.id, parts: band.parts.filter(p => p.key !== t.dataset.key) }); }
+      else if (act === 'newcode') { if (this.armed(t)) await this.bandChange({ id: band.id }, { newCode: true }); }
+      else if (act === 'band-archive') { if (this.armed(t)) await this.bandChange({ id: band.id, archived: true }, null, () => { this.bandId = null; }); }
+      else if (act === 'band-restore') await this.bandChange({ id, archived: false });
+      else if (act === 'band-delete') { if (this.armed(t, 'Press again to delete for good')) await this.bandChange({ id }, { remove: true }); }
+    });
+  },
+};

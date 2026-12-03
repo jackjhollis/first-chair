@@ -1,3 +1,8 @@
 {
-  "cleanUrls": true
+  "$schema": "https://openapi.vercel.sh/vercel.json",
+  "cleanUrls": true,
+  "regions": ["syd1"],
+  "functions": {
+    "api/fc.js": { "maxDuration": 30 }
+  }
 }

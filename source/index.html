@@ -1,0 +1,151 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>First Chair</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Besley:ital,wght@0,400..800;1,400..600&family=Instrument+Sans:wght@400..700&display=swap" rel="stylesheet">
+<style>
+/*__CSS__*/
+</style>
+</head>
+<body>
+<div id="app" data-view="library">
+  <header class="topbar">
+    <button class="icon-btn" id="btnBack" hidden aria-label="Back to library"><i data-i="back"></i></button>
+    <a class="brand" id="brand" href="#library" aria-label="First Chair library">
+      <span class="brand-mark" aria-hidden="true">1</span><span class="brand-name">First Chair</span>
+    </a>
+    <div class="piece-head" id="pieceHead" hidden>
+      <span class="piece-title" id="pieceTitle"></span>
+      <span class="piece-by" id="pieceBy"></span>
+    </div>
+    <div class="top-controls" id="practiceControls" hidden>
+      <label class="field"><span>Part</span><select id="partSelect"></select></label>
+      <div class="seg" id="viewSeg" role="group" aria-label="What to show">
+        <button type="button" data-view="part" aria-pressed="true">My part</button>
+        <button type="button" data-view="score" aria-pressed="false">Full score</button>
+      </div>
+      <div class="zoom" role="group" aria-label="Zoom">
+        <button type="button" class="icon-btn" id="zoomOut" aria-label="Smaller notes"><i data-i="minus"></i></button>
+        <button type="button" class="icon-btn" id="zoomIn" aria-label="Bigger notes"><i data-i="plus"></i></button>
+      </div>
+    </div>
+    <nav class="tools" aria-label="Tools">
+      <button type="button" class="tool" data-tool="results" id="toolResults" hidden><i data-i="chart"></i><span>Results</span></button>
+      <button type="button" class="tool" data-tool="mixer" id="toolMixer" hidden><i data-i="sliders"></i><span>Mixer</span></button>
+      <button type="button" class="tool" data-tool="tuner"><i data-i="tuner"></i><span>Tuner</span></button>
+      <button type="button" class="tool" data-tool="metronome"><i data-i="metronome"></i><span>Metronome</span></button>
+      <button type="button" class="tool" data-tool="settings"><i data-i="gear"></i><span>Settings</span></button>
+    </nav>
+  </header>
+
+  <!-- ================= Library ================= -->
+  <main id="library">
+    <section class="hero">
+      <div class="hero-copy">
+        <h1>Practise your part with the band behind you.</h1>
+        <p>Pick a piece and your instrument. First Chair plays the other parts, listens through your microphone and marks every note as you play it.</p>
+        <div class="hero-actions">
+          <button type="button" class="btn primary" id="heroStart"><i data-i="play"></i><span id="heroStartLabel">Start with Ode to Joy</span></button>
+          <button type="button" class="btn" id="heroImport"><i data-i="upload"></i>Add your own music</button>
+        </div>
+      </div>
+      <figure class="hero-fig" aria-label="A line of music with notes marked green, orange and red">
+        <svg viewBox="0 0 520 200" role="img" aria-hidden="true" id="heroSvg"></svg>
+        <figcaption>
+          <span class="key"><i class="dot good"></i>Right note, on time</span>
+          <span class="key"><i class="dot timing"></i>Early, late or cut short</span>
+          <span class="key"><i class="dot wrong"></i>Wrong note</span>
+        </figcaption>
+      </figure>
+    </section>
+
+    <section class="shelf band-shelf" id="bandShelf" aria-label="Your band"></section>
+
+    <section class="shelf">
+      <div class="shelf-head">
+        <h2>Library</h2>
+        <input type="search" id="libSearch" placeholder="Search pieces" aria-label="Search pieces">
+      </div>
+      <ul class="pieces" id="pieceList"></ul>
+    </section>
+
+    <section class="dropzone" id="dropzone">
+      <div>
+        <h2>Add your own music</h2>
+        <p>Drop files here, or <button type="button" class="link" id="dzChoose">choose files</button>. MusicXML (.musicxml, .mxl), MIDI and PDFs saved from a notation program get every feature: separate parts, backing playback and marking. Drop every instrument's PDF part together to join them into one piece. Scanned PDFs open as pages with the metronome, tuner and recorder.</p>
+      </div>
+      <p class="fine">Files you add here stay in this browser on this device. Microphone sound is analysed here and is never uploaded. No names or accounts.</p>
+    </section>
+    <section class="foot"><a href="#director">Director’s desk</a></section>
+  </main>
+
+  <!-- ================= Director ================= -->
+  <main id="director" hidden></main>
+
+  <!-- ================= Practice ================= -->
+  <main id="practice" hidden>
+    <div class="stage" id="stage">
+      <div class="score-scroll" id="scoreScroll">
+        <div class="notice" id="notice" hidden></div>
+        <div class="paper" id="paper">
+          <div id="osmdHost"></div>
+          <div id="playhead" hidden></div>
+        </div>
+        <div class="pdf-pages" id="pdfHost" hidden></div>
+        <div class="loading" id="loading" hidden><span class="spin"></span><span id="loadingText">Setting out the music</span></div>
+      </div>
+      <div class="count" id="countOverlay" hidden></div>
+    </div>
+
+    <div class="strip-wrap" id="stripWrap">
+      <div class="strip" id="barStrip" aria-label="Bars. Click to jump, drag to loop."></div>
+    </div>
+
+    <footer class="transport" id="transport">
+      <div class="now" id="nowBox" title="The note at the playhead">
+        <span class="now-name" id="nowName">–</span>
+        <span class="now-fing" id="nowFing"></span>
+      </div>
+      <div class="t-main">
+        <button type="button" class="icon-btn" id="btnRestart" aria-label="Back to the start"><i data-i="restart"></i></button>
+        <button type="button" class="play" id="btnPlay" aria-label="Play"><i data-i="play"></i></button>
+        <button type="button" class="chip mark" id="btnMark" aria-pressed="true" title="Listen through the microphone and mark each note"><i data-i="mic"></i><span>Mark my playing</span><span class="meter" id="micMeter"><b></b></span></button>
+      </div>
+      <div class="t-pos">
+        <span class="pos-bar" id="posBar">Bar 1</span>
+        <span class="pos-time" id="posTime">0:00</span>
+      </div>
+      <div class="t-tempo" role="group" aria-label="Tempo">
+        <button type="button" class="icon-btn" id="tempoDown" aria-label="Slower"><i data-i="minus"></i></button>
+        <button type="button" class="tempo-read" id="tempoRead" title="Back to full tempo"><b id="tempoPct">100%</b><span id="tempoBpm">100 bpm</span></button>
+        <button type="button" class="icon-btn" id="tempoUp" aria-label="Faster"><i data-i="plus"></i></button>
+      </div>
+      <div class="t-chips">
+        <button type="button" class="chip" id="chipLoop" aria-pressed="false" title="Repeat a group of bars. Drag across the bar numbers to choose them."><i data-i="loop"></i><span id="loopLabel">Loop</span></button>
+        <button type="button" class="chip" id="chipCount" aria-pressed="true" title="Count one bar in before the music starts"><i data-i="count"></i><span>Count-in</span></button>
+        <button type="button" class="chip" id="chipClick" aria-pressed="true" title="Metronome click"><i data-i="metronome"></i><span>Click</span></button>
+        <button type="button" class="chip" id="chipMine" aria-pressed="false" title="Hear your own part played back"><i data-i="note"></i><span>My part</span></button>
+        <button type="button" class="chip" id="chipBacking" aria-pressed="true" title="Hear the rest of the band"><i data-i="band"></i><span>Band</span></button>
+      </div>
+    </footer>
+  </main>
+
+  <aside class="drawer" id="drawer" hidden aria-label="Tool panel">
+    <div class="drawer-head"><h2 id="drawerTitle"></h2><button type="button" class="icon-btn" id="drawerClose" aria-label="Close panel"><i data-i="x"></i></button></div>
+    <div class="drawer-body" id="drawerBody"></div>
+  </aside>
+</div>
+
+<div class="pop" id="notePop" hidden></div>
+<div class="toast" id="toast" role="status" aria-live="polite" hidden></div>
+<input type="file" id="fileInput" hidden multiple accept=".musicxml,.xml,.mxl,.mid,.midi,.pdf,application/pdf,audio/midi">
+
+<script>
+/*__JS__*/
+</script>
+</body>
+</html>
