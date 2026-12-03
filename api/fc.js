@@ -19,8 +19,8 @@ const dayFmt = new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric',
 const dayOf = ts => dayFmt.format(new Date(ts)); // YYYY-MM-DD in the school's time zone
 const monthNow = () => dayOf(Date.now()).slice(0, 7);
 
-async function readJson(name, fallback) {
-  const r = await store.read(name);
+async function readJson(name, fallback, forWrite) {
+  const r = await store.read(name, forWrite);
   if (!r) return { v: fallback, etag: null };
   return { v: JSON.parse(r.data.toString('utf8')), etag: r.etag };
 }
@@ -102,7 +102,7 @@ const ops = {
   // create or change a band: { band: { id?, name, parts, archived? }, newCode? }
   async 'dir.band'(body) {
     if (!await director(body)) return fail(401, 'Sign in again.');
-    const { v: doc, etag } = await readJson(F.bands, { bands: [] });
+    const { v: doc, etag } = await readJson(F.bands, { bands: [] }, true);
     const inb = body.band || {}; let band = inb.id && doc.bands.find(b => b.id === inb.id);
     if (inb.id && !band) return fail(404, 'That band no longer exists.');
     if (!band) {
@@ -130,7 +130,7 @@ const ops = {
   // add or replace a chart: { bandId, chart: { id?, title, composer, note, partNames, map }, gz (base64, optional when only details change), parts? }
   async 'dir.chart'(body) {
     if (!await director(body)) return fail(401, 'Sign in again.');
-    const { v: doc, etag } = await readJson(F.bands, { bands: [] });
+    const { v: doc, etag } = await readJson(F.bands, { bands: [] }, true);
     const band = doc.bands.find(b => b.id === body.bandId); if (!band) return fail(404, 'That band no longer exists.');
     const inc = body.chart || {}; let chart = inc.id && band.charts.find(c => c.id === inc.id);
     if (inc.id && !chart) return fail(404, 'That chart no longer exists.');
@@ -206,7 +206,7 @@ const ops = {
     if (!items.length) return json({ ok: true, saved: 0 });
     const month = monthNow();
     for (let attempt = 0; attempt < 8; attempt++) {
-      const { v: cur, etag } = await readJson(F.results, null);
+      const { v: cur, etag } = await readJson(F.results, null, true);
       const res = cur || { month, writes: 0, bands: {} };
       if (res.month !== month) { res.month = month; res.writes = 0; }
       if (res.writes >= RESULT_CAP) return json({ ok: true, saved: 0, paused: true });
@@ -235,7 +235,7 @@ const ops = {
   // clear the results of one chart (director)
   async 'dir.clear'(body) {
     if (!await director(body)) return fail(401, 'Sign in again.');
-    const { v: res, etag } = await readJson(F.results, null);
+    const { v: res, etag } = await readJson(F.results, null, true);
     const b = res && res.bands[body.bandId];
     if (!b || !b.charts[body.id]) return json({ ok: true });
     delete b.charts[body.id]; b.feed = b.feed.filter(f => f[2] !== body.id);
@@ -247,10 +247,11 @@ const ops = {
 // temporary: find out which version tag the store accepts for a checked write
 async function diag() {
   const { put, head, get, del } = await import('@vercel/blob');
-  const name = 'fc/diag.txt', out = { steps: [] }, o = { access: 'private', addRandomSuffix: false, allowOverwrite: true, contentType: 'text/plain' };
-  const tryPut = async (label, tag) => { try { const r = await put(name, label, Object.assign({ ifMatch: tag }, o)); out.steps.push({ label, tag, ok: true, newEtag: r.etag }); return true; } catch (e) { out.steps.push({ label, tag, ok: false, err: (e && e.name) + ': ' + (e && e.message) }); return false; } };
+  const name = 'fc/diag.json', out = { steps: [] }, o = { access: 'private', addRandomSuffix: false, allowOverwrite: true, contentType: 'text/plain' };
+  const tryPut = async (label, tag) => { try { const r = await put(name, big(label), Object.assign({ ifMatch: tag }, o)); out.steps.push({ label, tag, ok: true, newEtag: r.etag }); return true; } catch (e) { out.steps.push({ label, tag, ok: false, err: (e && e.name) + ': ' + (e && e.message) }); return false; } };
   const tags = async () => { const h = await head(name); const g = await get(name, { access: 'private', useCache: false }); if (g && g.stream) await new Response(g.stream).arrayBuffer(); return { head: h.etag, get: g && g.blob.etag }; };
-  const p0 = await put(name, 'start', o); out.put = p0.etag;
+  o.contentType = 'application/json'; const big = l => JSON.stringify({ l, bands: Array.from({ length: 60 }, (_, i) => ({ key: 'trumpet-' + i, name: 'Trumpet ' + i })) });
+  const p0 = await put(name, big('start'), o); out.put = p0.etag;
   let t = await tags(); out.first = t;
   await tryPut('with get tag', t.get); t = await tags();
   await tryPut('with head tag', t.head); t = await tags();
