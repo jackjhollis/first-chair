@@ -244,27 +244,8 @@ const ops = {
   },
 };
 
-// temporary: find out which version tag the store accepts for a checked write
-async function diag() {
-  const { put, head, get, del } = await import('@vercel/blob');
-  const name = 'fc/diag.json', out = { steps: [] }, o = { access: 'private', addRandomSuffix: false, allowOverwrite: true, contentType: 'text/plain' };
-  const tryPut = async (label, tag) => { try { const r = await put(name, big(label), Object.assign({ ifMatch: tag }, o)); out.steps.push({ label, tag, ok: true, newEtag: r.etag }); return true; } catch (e) { out.steps.push({ label, tag, ok: false, err: (e && e.name) + ': ' + (e && e.message) }); return false; } };
-  const tags = async () => { const h = await head(name); const g = await get(name, { access: 'private', useCache: false }); if (g && g.stream) await new Response(g.stream).arrayBuffer(); return { head: h.etag, get: g && g.blob.etag }; };
-  o.contentType = 'application/json'; const big = l => JSON.stringify({ l, bands: Array.from({ length: 60 }, (_, i) => ({ key: 'trumpet-' + i, name: 'Trumpet ' + i })) });
-  const p0 = await put(name, big('start'), o); out.put = p0.etag;
-  let t = await tags(); out.first = t;
-  await tryPut('with get tag', t.get); t = await tags();
-  await tryPut('with head tag', t.head); t = await tags();
-  await tryPut('get tag, W/ and quotes removed', String(t.get).replace(/^W\//, '').replace(/"/g, '')); t = await tags();
-  await tryPut('get tag, W/ removed', String(t.get).replace(/^W\//, '')); t = await tags();
-  await tryPut('stale tag', out.put);
-  out.last = await tags(); await del(name);
-  return json(out);
-}
-
 async function handle(request) {
   try {
-    if (request.method === 'GET' && new URL(request.url).searchParams.get('diag') === 'k7q2') return await diag();
     if (request.method === 'GET') return await ops.status();
     if (request.method !== 'POST') return fail(405, 'Use POST.');
     const text = await request.text();

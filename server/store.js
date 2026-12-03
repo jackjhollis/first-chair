@@ -23,15 +23,12 @@ export async function read(name, forWrite) {
   if (LOCAL) {
     try { const data = await fs.readFile(localPath(name)); return { data, etag: etagOf(data) }; } catch (e) { return null; }
   }
-  const { get, head } = await blob();
-  // The version tag comes from the store's own record, asked for before the content: the tag on the download
-  // can differ (it changes when the response is compressed), and a write checked against it is refused.
-  let etag = null;
-  if (forWrite) { try { etag = (await head(name)).etag; } catch (e) { if (/NotFound|not exist/i.test((e && e.name) + ' ' + (e && e.message))) return null; throw e; } }
+  const { get } = await blob();
   const r = await get(name, { access: 'private', useCache: false });
   if (!r || r.statusCode !== 200 || !r.stream) return null;
   const data = Buffer.from(await new Response(r.stream).arrayBuffer());
-  return { data, etag: etag || r.blob.etag };
+  // A compressed download carries a weak tag (W/"..."); a checked write only accepts the plain one.
+  return { data, etag: String(r.blob.etag || '').replace(/^W\//, '') || null };
 }
 
 export async function write(name, data, opts = {}) {
