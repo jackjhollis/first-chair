@@ -76,7 +76,7 @@ const DEFAULTS = { a4: 440, strict: 'standard', octaves: true, input: 'mic', spe
 const S = {
   settings: { ...DEFAULTS }, lib: [], bandLib: [], view: 'library', entry: null, doc: null, tr: null, part: null, show: 'part', zoom: innerWidth < 640 ? 0.8 : 1.1,
   mark: true, mine: false, backing: true, mix: [], clickVol: 0.8, expected: [], marks: new Map(), noteMap: new Map(),
-  assessor: null, lastResult: null, recUrl: null, drawer: null, finishing: false, micTake: false, pdfMode: false, lastSys: null, hinted: false,
+  assessor: null, lastResult: null, recUrl: null, take: null, recMap: null, drawer: null, finishing: false, micTake: false, pdfMode: false, lastSys: null, hinted: false,
 };
 const app = $('#app');
 
@@ -272,7 +272,10 @@ async function openPiece(entry) {
     S.tr.opts.countIn = S.settings.countIn; S.tr.opts.click = S.settings.click; S.tr.opts.autoSpeed = S.settings.autoSpeed / 100;
     S.tr.on('start', () => setPlayIcon(true));
     S.tr.on('stop', onStop);
-    S.tr.on('segment', seg => { if (S.assessor) S.assessor.addSegment(seg, roundTrip()); });
+    S.tr.on('segment', seg => {
+      if (S.assessor) S.assessor.addSegment(seg, roundTrip());
+      if (S.recMap && !seg.replay) S.recMap.segs.push({ audioT0: seg.audioT0, scoreT0: seg.scoreT0, scoreEnd: seg.scoreEnd, rate: seg.rate }); // where the band was, for Listen back
+    });
     S.tr.on('rate', updateTempoUI);
     S.tr.on('seek', () => { updatePlayhead(true); updatePos(); });
     selectPart(S.part, true);
@@ -291,6 +294,7 @@ function leavePiece() {
   if (S.tr && S.tr.playing) S.tr.pause();
   Band.flush();
   Metro.stop(); Mic.stop(); S.micTake = false; hidePop();
+  Replay.reset(); S.take = null; S.recMap = null;
   if (S.recUrl) { URL.revokeObjectURL(S.recUrl); S.recUrl = null; }
   S.doc = null; S.tr = null; S.assessor = null; S.lastResult = null; S.marks = new Map(); S.expected = []; S.finishing = false;
   $('#osmdHost').innerHTML = ''; $('#pdfHost').innerHTML = ''; $('#barStrip').innerHTML = ''; $('#playhead').hidden = true;
@@ -320,11 +324,17 @@ function paintMark(exp, res) {
 }
 function applyMix() {
   if (!S.doc) return;
-  const anySolo = S.mix.some(m => m.solo), gains = [];
+  // Listening back with the band: your own part stays silent (the recording is your part) and the others play, whatever the
+  // backing chip says. Mutes in the mixer still count, and a solo on another part still narrows the band to that part.
+  const rp = Replay.playing && Replay.withBand, soloOther = S.mix.some((m, i) => m.solo && i !== S.part.index);
+  const anySolo = !rp && S.mix.some(m => m.solo), gains = [];
   S.doc.parts.forEach((p, i) => {
     const m = S.mix[i]; let g = m.vol;
-    if (m.mute || (anySolo && !m.solo)) g = 0;
-    if (!anySolo) { if (i === S.part.index) { if (!S.mine) g = 0; } else if (!S.backing) g = 0; }
+    if (rp) { if (i === S.part.index || m.mute || (soloOther && !m.solo)) g = 0; }
+    else {
+      if (m.mute || (anySolo && !m.solo)) g = 0;
+      if (!anySolo) { if (i === S.part.index) { if (!S.mine) g = 0; } else if (!S.backing) g = 0; }
+    }
     gains.push(g);
   });
   // A big band behind you adds up: the more parts sounding, the lower each one sits, so the click and your own line stay clear.
@@ -402,6 +412,7 @@ function micProblem(e) {
 }
 async function togglePlay() {
   if (S.finishing) return;
+  if (Replay.playing) { Replay.pause(); return; }
   if (S.pdfMode) return togglePdfPlay();
   if (!S.tr) return;
   if (S.tr.playing) { S.tr.pause(); return; }
@@ -430,7 +441,23 @@ function beginAssess() {
   a.onMark = (exp, res) => { S.marks.set(exp.idx, res); paintMark(exp, res); refreshStrip(exp.occ); };
   a.onPass = res => { a.lastSummary = res; saveTake(res); S.lastResult = res; if (S.tr.playing && S.tr.loop) toast('That pass: ' + res.score + '%', 1800); if (S.drawer === 'results') renderDrawer(); };
   S.assessor = a;
-  if (S.settings.record && Mic.source === 'mic') Mic.startRecording();
+  Replay.reset();
+  S.recMap = S.settings.record && Mic.source === 'mic' && Mic.startRecording() ? { segs: [] } : null;
+}
+/* The take just recorded: the sound, and where the band was on the audio clock while it was recorded. */
+function setTake(rec, map, stopAt, lag) {
+  Replay.reset();
+  if (S.recUrl) URL.revokeObjectURL(S.recUrl);
+  S.recUrl = rec ? URL.createObjectURL(rec.blob) : null; S.recExt = rec ? rec.ext : 'wav'; S.take = null;
+  if (!rec) return;
+  const segs = [];
+  // Only a recording taken on the audio clock can be lined up with the band. The browser's own recorder starts a variable moment late, so with it the take plays alone.
+  if (map && rec.buf && rec.t0 != null) map.segs.forEach((g, i) => {
+    const nx = map.segs[i + 1], end = Math.min(nx ? nx.audioT0 : stopAt, g.audioT0 + (g.scoreEnd - g.scoreT0) / g.rate);
+    if (end > g.audioT0 + 0.02) segs.push({ audioT0: g.audioT0, scoreT0: g.scoreT0, scoreEnd: g.scoreT0 + (end - g.audioT0) * g.rate, rate: g.rate });
+  });
+  S.take = { buf: rec.buf, t0: rec.t0, lag, segs, full: rec.full, gain: 1 };
+  if (rec.buf) Replay.ready();
 }
 function saveTake(res) {
   const ps = Store.piece(S.entry.id);
@@ -450,16 +477,16 @@ function showSlips() {
 }
 function onStop(info) {
   setPlayIcon(false); $('#countOverlay').hidden = true;
+  if (Replay.playing && Replay.withBand && !Replay.busy && !info.ended) Replay.pause(); // the band was stopped from the page: the recording stops with it
   const a = S.assessor; if (!a) return;
+  const map = S.recMap, stopAt = Sound.ctx ? Sound.ctx.currentTime : 0, lag = roundTrip(); S.recMap = null;
   const done = async () => {
     a.tick();
     let res = a.finishEarly();
     if (res) saveTake(res); else res = a.lastSummary;
     if (S.assessor === a) S.assessor = null;
     S.finishing = false;
-    const blob = await Mic.stopRecording();
-    if (S.recUrl) URL.revokeObjectURL(S.recUrl);
-    S.recUrl = blob ? URL.createObjectURL(blob) : null; S.recExt = blob && /mp4|aac/.test(blob.type) ? 'm4a' : 'webm';
+    setTake(await Mic.stopRecording(), map, stopAt, lag);
     showSlips();
     if (res) { S.lastResult = res; openDrawer('results', true); }
     else if (!info.seeking) toast('Not enough was played to mark that take.');
@@ -527,6 +554,7 @@ function frame() {
     const c = S.tr.playing ? S.tr.countBeat() : 0, co = $('#countOverlay');
     if (c) { co.hidden = false; if (co.textContent !== String(c)) co.textContent = c; } else if (!co.hidden) co.hidden = true;
     if (S.assessor) S.assessor.tick();
+    if (Replay.playing) Replay.paint();
   }
   const m = $('#micMeter b'); if (m) m.style.width = (Mic.active ? Math.min(100, Math.sqrt(Mic.level) * 260) : 0) + '%';
   Metro.paint();
@@ -603,8 +631,8 @@ function weakSpots(res) {
 }
 function resultsHtml() {
   const res = S.lastResult, takes = S.entry ? Store.piece(S.entry.id).takes : [];
-  if (S.pdfMode) return `<div class="card stack"><h3>Listen back</h3>${S.recUrl ? `<audio controls src="${S.recUrl}"></audio><a class="btn small" href="${S.recUrl}" download="first-chair-take.${S.recExt || 'webm'}">Save the recording</a>` : '<p class="muted">Switch on Record my playing and press Play. Your recording appears here when you stop. It stays on this device.</p>'}</div>`;
-  if (!res) return `<div class="card"><p>Press Play with <b>Mark my playing</b> switched on. Each note turns green, orange or red as you play, and your score appears here when you stop.</p></div>${takes.length ? historyHtml(takes) : ''}`;
+  if (S.pdfMode) return `<div class="card stack"><h3>Listen back</h3>${S.recUrl ? `<audio controls src="${S.recUrl}"></audio><a class="btn small" href="${S.recUrl}" download="first-chair-take.${S.recExt || 'wav'}">Save the recording</a>` : '<p class="muted">Switch on Record my playing and press Play. Your recording appears here when you stop. It stays on this device.</p>'}</div>`;
+  if (!res) return `<div class="card"><p>Press Play with <b>Mark my playing</b> switched on. Each note turns green, orange or red as you play, and your score appears here when you stop.</p></div>${listenHtml()}${takes.length ? historyHtml(takes) : ''}`;
   const c = res.counts, played = c.good + c.timing, o = S.doc.occ;
   const range = res.firstOcc === res.lastOcc ? 'bar ' + barName(o[res.firstOcc]) : 'bars ' + barName(o[res.firstOcc]) + ' to ' + barName(o[res.lastOcc]);
   const tempo = Math.round(res.rate * 100) === 100 ? 'full tempo' : Math.round(res.rate * 100) + '% tempo';
@@ -633,9 +661,91 @@ function resultsHtml() {
     ${spots.length ? `<div class="spots">${spots.map(r => `<div class="spot"><span>${r.a === r.b ? 'Bar ' + barName(o[r.a]) : 'Bars ' + barName(o[r.a]) + '–' + barName(o[r.b])}: ${Math.round((r.pts / r.n) * 100)}%</span><button type="button" class="btn small" data-loop="${r.a},${r.b}">Loop slowly</button></div>`).join('')}</div>` : '<p class="muted">No weak bars in that take. Try it at a faster tempo, or without the click.</p>'}
     <p class="muted small" style="margin-top:10px">Tap any coloured note on the page to see what happened on that note.</p>
   </div>
-  ${S.recUrl ? `<div class="card stack"><h3>Listen back</h3><audio controls src="${S.recUrl}"></audio><a class="btn small" href="${S.recUrl}" download="first-chair-take.${S.recExt || 'webm'}">Save the recording</a><p class="muted small">The recording lives in this tab only. Close the tab and it is gone.</p></div>` : ''}
+  ${listenHtml()}
   ${historyHtml(takes)}`;
 }
+function listenHtml() {
+  if (!S.recUrl) return '';
+  const tk = S.take, save = `<a class="btn small" href="${S.recUrl}" download="first-chair-take.${S.recExt || 'wav'}">Save the recording</a>`;
+  const foot = `<p class="muted small">${tk && tk.full ? 'Only the first ten minutes of a take are kept. ' : ''}The recording lives in this tab only. Close the tab and it is gone.</p>`;
+  if (!tk || !tk.buf) return `<div class="card stack"><h3>Listen back</h3><audio controls src="${S.recUrl}"></audio>${save}${foot}</div>`;
+  const on = Replay.playing;
+  return `<div class="card stack" id="lbCard"><h3>Listen back</h3>
+    <div class="lb-row">
+      <button type="button" class="btn lb-play" id="lbPlay" data-st="${on ? 'pause' : 'play'}" aria-label="${on ? 'Pause the recording' : 'Play the recording'}"><i data-i="1">${icon(on ? 'pause' : 'play')}</i></button>
+      <input type="range" id="lbSeek" min="0" max="${Replay.dur.toFixed(2)}" step="0.01" value="${Replay.now().toFixed(2)}" aria-label="Place in the recording">
+      <span class="lb-time" id="lbTime">${fmtClock(Replay.now())} / ${fmtClock(Replay.dur)}</span>
+    </div>
+    ${tk.segs.length ? sw('lbBand', S.settings.lbBand !== false, 'Play the band with it', 'The other parts play in time with your take, at the tempo you played it. Your own part stays silent.') : ''}
+    ${save}${foot}</div>`;
+}
+
+/* ---------- listen back: the take, with the band under it ---------- */
+const fmtClock = sec => { sec = Math.max(0, Math.round(sec)); return Math.floor(sec / 60) + ':' + String(sec % 60).padStart(2, '0'); };
+const Replay = {
+  src: null, out: null, playing: false, withBand: false, busy: false, base: 0, off: 0, dragAt: 0, timer: null,
+  get dur() { return S.take && S.take.buf ? S.take.buf.duration : 0; },
+  now() { return this.playing ? Math.max(0, Math.min(this.dur, this.off + Sound.ctx.currentTime - this.base)) : this.off; },
+  // Playing starts just before the first note of the take, past the count-in.
+  home() { const tk = S.take; return tk && tk.segs.length ? Math.max(0, Math.min(this.dur - 0.1, tk.segs[0].audioT0 - tk.t0 + tk.lag - 0.4)) : 0; },
+  // A microphone with no automatic gain records quietly: the take is lifted so its loudest moment sits near full level.
+  ready() { const tk = S.take, ch = tk.buf.getChannelData(0); let pk = 0; for (let i = 0; i < ch.length; i += 3) { const v = Math.abs(ch[i]); if (v > pk) pk = v; } tk.gain = pk > 0.002 ? Math.min(6, 0.8 / pk) : 1; this.off = this.home(); },
+  reset() { clearTimeout(this.timer); if (this.playing) this.pause(); this.off = 0; },
+  toggle() { if (this.playing) this.pause(); else this.play(); },
+  play() {
+    const tk = S.take; if (!tk || !tk.buf || S.finishing) return;
+    if (S.tr && S.tr.playing) { S.tr.pause(); return; } // a take in progress is stopped first; press again to hear it
+    const ctx = Sound.ensure(); if (ctx.state === 'suspended') ctx.resume();
+    if (this.off >= this.dur - 0.05) this.off = this.home();
+    const base = ctx.currentTime + 0.15, off = this.off;
+    const src = ctx.createBufferSource(), out = ctx.createGain();
+    src.buffer = tk.buf; out.gain.value = tk.gain; src.connect(out); out.connect(ctx.destination);
+    src.onended = () => { if (this.src === src) this.ended(); };
+    src.start(base, off);
+    this.src = src; this.out = out; this.base = base; this.playing = true;
+    this.withBand = S.settings.lbBand !== false && !!S.tr && tk.segs.length > 0;
+    if (this.withBand) {
+      // Each stretch of the take goes back where it was. A sound the band made at audio time A reached the recording at
+      // A - t0 + lag (lag: speaker to microphone, the same figure the marking uses), so that is where it plays now.
+      const plan = [];
+      for (const g of tk.segs) {
+        let a = base + (g.audioT0 - tk.t0 + tk.lag - off), t0 = g.scoreT0;
+        if (a + (g.scoreEnd - t0) / g.rate <= base + 0.02) continue;
+        if (a < base) { t0 += (base - a) * g.rate; a = base; }
+        plan.push({ audioT0: a, scoreT0: t0, scoreEnd: g.scoreEnd, rate: g.rate });
+      }
+      applyMix();
+      if (!plan.length || !S.tr.replay(plan)) { this.withBand = false; applyMix(); }
+    }
+    this.paint();
+  },
+  halt(keepPlace) {
+    if (keepPlace) this.off = this.now();
+    const src = this.src; this.src = null;
+    if (src) { src.onended = null; try { src.stop(); } catch (e) { } try { this.out.disconnect(); } catch (e) { } }
+    this.playing = false;
+    if (this.withBand && S.tr && S.tr.playing) { this.busy = true; S.tr.pause(); this.busy = false; }
+    this.withBand = false; applyMix();
+  },
+  pause() { if (!this.playing) return; this.halt(true); this.paint(); },
+  ended() { this.halt(false); this.off = this.home(); this.paint(); },
+  seek(x) {
+    this.dragAt = performance.now(); clearTimeout(this.timer);
+    const go = this.playing || this.resume; if (this.playing) this.halt(false);
+    this.off = Math.max(0, Math.min(this.dur - 0.05, x));
+    if (go) { this.resume = true; this.timer = setTimeout(() => { this.resume = false; this.play(); }, 180); }
+    this.paint();
+  },
+  paint() {
+    if (S.drawer !== 'results') return;
+    const b = $('#lbPlay'); if (!b) return;
+    const st = this.playing || this.resume ? 'pause' : 'play';
+    if (b.dataset.st !== st) { b.dataset.st = st; b.innerHTML = `<i data-i="1">${icon(st)}</i>`; b.setAttribute('aria-label', st === 'pause' ? 'Pause the recording' : 'Play the recording'); }
+    const t = this.now(), lab = fmtClock(t) + ' / ' + fmtClock(this.dur), tm = $('#lbTime'), sk = $('#lbSeek');
+    if (tm && tm.textContent !== lab) tm.textContent = lab;
+    if (sk && performance.now() - this.dragAt > 400 && Math.abs(+sk.value - t) > 0.04) sk.value = t.toFixed(2);
+  },
+};
 function historyHtml(takes) {
   const recent = takes.slice(-14), best = bestScore(S.entry.id);
   return `<div class="card"><h3>Your takes on this piece</h3>${takesSpark(recent)}
@@ -774,7 +884,7 @@ async function openPdf(entry) {
 async function togglePdfPlay() {
   if (Metro.on) {
     Metro.stop();
-    const blob = await Mic.stopRecording(); if (blob) { if (S.recUrl) URL.revokeObjectURL(S.recUrl); S.recUrl = URL.createObjectURL(blob); S.recExt = /mp4|aac/.test(blob.type) ? 'm4a' : 'webm'; openDrawer('results', true); }
+    const rec = await Mic.stopRecording(); if (rec) { if (S.recUrl) URL.revokeObjectURL(S.recUrl); S.recUrl = URL.createObjectURL(rec.blob); S.recExt = rec.ext; openDrawer('results', true); }
     return;
   }
   if (S.mark) { try { Mic.source = 'mic'; await Mic.start(S.settings.speakers); S.micTake = true; Mic.startRecording(); } catch (e) { micProblem(e); } }
@@ -884,6 +994,7 @@ function bind() {
     const t = e.target.closest('button, a'); if (!t) return;
     if (t.dataset.loop) { const [a, b] = t.dataset.loop.split(',').map(Number); setLoop(a, b); S.tr.seek(S.doc.occ[a].t0); if (S.tr.rate > 0.75) S.tr.setRate(0.75); toast('Looping at 75%. Speed it back up once it is clean.'); }
     else if (t.id === 'copyResult') copyResult();
+    else if (t.id === 'lbPlay') Replay.toggle();
     else if (t.dataset.act) { const i = +t.closest('.mix-row').dataset.i, m = S.mix[i]; m[t.dataset.act] = !m[t.dataset.act]; t.setAttribute('aria-pressed', String(m[t.dataset.act])); applyMix(); }
     else if (t.id === 'metroGo') { if (Metro.on) Metro.stop(); else { Metro.audible = true; Metro.start(); } }
     else if (t.id === 'metroTap') Metro.tap();
@@ -894,6 +1005,7 @@ function bind() {
     const t = e.target, s = S.settings; let save = true;
     if (t.id && t.id.startsWith('mixVol')) { S.mix[+t.id.slice(6)].vol = +t.value; applyMix(); save = false; }
     else if (t.id === 'clickVol') { S.clickVol = +t.value; applyMix(); save = false; }
+    else if (t.id === 'lbSeek') { Replay.seek(+t.value); save = false; }
     else if (t.id === 'metroSlide') { Metro.bpm = +t.value; $('#metroBpm').textContent = Metro.bpm; updateTempoUI(); save = false; }
     else if (t.id === 'setOffset') { s.offsetMs = +t.value; $('#offRead').textContent = (s.offsetMs > 0 ? '+' : '') + s.offsetMs + ' ms'; }
     else save = false;
@@ -906,6 +1018,7 @@ function bind() {
     else if (t.id === 'setOct') s.octaves = t.checked;
     else if (t.id === 'setSpk') { s.speakers = t.checked; Mic.stop(); S.micTake = false; }
     else if (t.id === 'setRec') s.record = t.checked;
+    else if (t.id === 'lbBand') { s.lbBand = t.checked; if (Replay.playing) { Replay.pause(); Replay.play(); } }
     else if (t.id === 'setAuto') { s.autoSpeed = +t.value; if (S.tr) S.tr.opts.autoSpeed = s.autoSpeed / 100; }
     else if (t.id === 'setA4') { s.a4 = Math.max(430, Math.min(450, +t.value || 440)); Sound.a4 = s.a4; }
     else if (t.id === 'setRepSigns') { S.settings.repeatSigns = t.checked; Store.save(); S.doc.repeatSigns = t.checked; S.doc.drawRepeats(); }

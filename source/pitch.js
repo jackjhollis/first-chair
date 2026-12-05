@@ -70,7 +70,7 @@ const Mic = {
   frames: [], onsets: [], listeners: new Set(), level: 0, noiseFloor: 0.004, last: null,
   source: 'mic', // 'mic' | 'midi'
   midiHeld: [], midiAccess: null, midiPending: false,
-  recorder: null, chunks: [],
+  recorder: null, chunks: [], recNode: null, recMute: null, recKind: null, pcm: null, pcmLen: 0, pcmT0: null, pcmFull: false, pcmDone: null, recStamp: null,
 
   get active() { return !!this.timer; },
 
@@ -85,6 +85,7 @@ const Mic = {
       this.src = ctx.createMediaStreamSource(this.stream);
       this.analyser = ctx.createAnalyser(); this.analyser.fftSize = 4096; this.analyser.smoothingTimeConstant = 0;
       this.src.connect(this.analyser);
+      await this.addRecorder(ctx);
       this.buf = new Float32Array(4096);
       this.tracker = new PitchTracker(ctx.sampleRate);
       this.prevShort = [0, 0, 0, 0]; this.lastOnset = -1;
@@ -113,6 +114,7 @@ const Mic = {
     if (this.stream) { this.stream.getTracks().forEach(t => t.stop()); this.stream = null; }
     if (this.src) { try { this.src.disconnect(); } catch (e) { } this.src = null; }
     this.analyser = null; this.level = 0; this.last = null;
+    if (this.recNode) { try { this.recNode.disconnect(); this.recMute.disconnect(); } catch (e) { } this.recNode = this.recMute = null; }
   },
 
   clear() { this.frames = []; this.onsets = []; },
@@ -155,22 +157,92 @@ const Mic = {
     for (const fn of this.listeners) fn(frame);
   },
 
-  /* optional take recording, kept in memory only */
-  startRecording() {
-    if (!this.stream || !window.MediaRecorder) return false;
+  /* Optional take recording, kept in memory only.
+     The sound is taken from the same audio graph the marking listens to, so every sample has a known place on the audio clock.
+     That is what lets Listen back play the band in step with the take. Where the browser cannot do that, the browser's own
+     recorder is used and the start is time-stamped as closely as it allows. */
+  async addRecorder(ctx) {
+    if (!ctx.audioWorklet || !window.AudioWorkletNode) return;
     try {
-      this.chunks = [];
+      if (!Sound.recModule) Sound.recModule = ctx.audioWorklet.addModule(URL.createObjectURL(new Blob([REC_WORKLET], { type: 'application/javascript' })));
+      await Sound.recModule;
+      if (!this.src) return;
+      const n = new AudioWorkletNode(ctx, 'fc-rec', { numberOfInputs: 1, numberOfOutputs: 1, channelCount: 1, channelCountMode: 'explicit' });
+      const mute = ctx.createGain(); mute.gain.value = 0;
+      this.src.connect(n); n.connect(mute); mute.connect(ctx.destination);
+      n.port.onmessage = e => this.onPcm(e.data);
+      this.recNode = n; this.recMute = mute;
+    } catch (e) { Sound.recModule = null; this.recNode = null; }
+  },
+  onPcm(d) {
+    if (d.done) { const f = this.pcmDone; this.pcmDone = null; if (f) f(); return; }
+    if (!this.pcm) return;
+    if (this.pcmT0 == null) this.pcmT0 = d.t;
+    if (this.pcmLen + d.c.length > REC_MAX_SEC * Sound.ctx.sampleRate) { this.pcmFull = true; return; }
+    this.pcm.push(d.c); this.pcmLen += d.c.length;
+  },
+  startRecording() {
+    if (!this.stream) return false;
+    if (this.recNode) {
+      this.pcm = []; this.pcmLen = 0; this.pcmT0 = null; this.pcmFull = false; this.recKind = 'pcm';
+      this.recNode.port.postMessage('start');
+      return true;
+    }
+    if (!window.MediaRecorder) return false;
+    try {
+      this.chunks = []; this.recStamp = null; this.recKind = 'media';
       this.recorder = new MediaRecorder(this.stream);
+      this.recorder.onstart = () => { this.recStamp = Sound.ctx.currentTime; };
       this.recorder.ondataavailable = e => { if (e.data.size) this.chunks.push(e.data); };
       this.recorder.start();
       return true;
-    } catch (e) { this.recorder = null; return false; }
+    } catch (e) { this.recorder = null; this.recKind = null; return false; }
   },
+  /* resolves to { blob, ext, buf, t0, full } or null. buf is the take as sound ready to play; t0 is the audio-clock time of its first sample. */
   stopRecording() {
     return new Promise(res => {
-      const r = this.recorder; if (!r || r.state === 'inactive') return res(null);
-      r.onstop = () => res(this.chunks.length ? new Blob(this.chunks, { type: r.mimeType || 'audio/webm' }) : null);
+      if (this.recKind === 'pcm' && this.pcm) {
+        const finish = () => {
+          const chunks = this.pcm, n = this.pcmLen, t0 = this.pcmT0; this.pcm = null; this.recKind = null;
+          if (!chunks || !n || t0 == null) return res(null);
+          const ctx = Sound.ctx, buf = ctx.createBuffer(1, n, ctx.sampleRate), ch = buf.getChannelData(0);
+          let o = 0; for (const c of chunks) { ch.set(c, o); o += c.length; }
+          res({ blob: wavBlob(ch, ctx.sampleRate), ext: 'wav', buf, t0, full: this.pcmFull });
+        };
+        this.pcmDone = finish;
+        if (this.recNode) this.recNode.port.postMessage('stop'); else { this.pcmDone = null; return finish(); }
+        setTimeout(() => { if (this.pcmDone === finish) { this.pcmDone = null; finish(); } }, 500);
+        return;
+      }
+      const r = this.recorder; this.recKind = null; if (!r || r.state === 'inactive') return res(null);
+      r.onstop = () => {
+        if (!this.chunks.length) return res(null);
+        const blob = new Blob(this.chunks, { type: r.mimeType || 'audio/webm' });
+        res({ blob, ext: /mp4|aac/.test(blob.type) ? 'm4a' : 'webm', buf: null, t0: this.recStamp, full: false });
+      };
       r.stop(); this.recorder = null;
     });
   },
 };
+const REC_MAX_SEC = 600; // ten minutes of one take is kept
+const REC_WORKLET = `class FCRec extends AudioWorkletProcessor {
+  constructor() { super(); this.on = false; this.buf = new Float32Array(4096); this.n = 0; this.t0 = 0;
+    this.port.onmessage = e => { if (e.data === 'start') { this.n = 0; this.on = true; } else if (e.data === 'stop') { this.flush(); this.on = false; this.port.postMessage({ done: true }); } }; }
+  flush() { if (this.n) { const c = this.buf.slice(0, this.n); this.port.postMessage({ c, t: this.t0 }, [c.buffer]); this.n = 0; } }
+  process(inputs) {
+    if (!this.on) return true;
+    const ch = inputs[0] && inputs[0][0], len = ch ? ch.length : 128;
+    if (this.n + len > this.buf.length) this.flush();
+    if (this.n === 0) this.t0 = currentTime;
+    if (ch) this.buf.set(ch, this.n); else this.buf.fill(0, this.n, this.n + len);
+    this.n += len; return true;
+  }
+}
+registerProcessor('fc-rec', FCRec);`;
+function wavBlob(samples, rate) {
+  const n = samples.length, dv = new DataView(new ArrayBuffer(44 + n * 2)), put = (o, s) => { for (let i = 0; i < s.length; i++) dv.setUint8(o + i, s.charCodeAt(i)); };
+  put(0, 'RIFF'); dv.setUint32(4, 36 + n * 2, true); put(8, 'WAVE'); put(12, 'fmt '); dv.setUint32(16, 16, true); dv.setUint16(20, 1, true); dv.setUint16(22, 1, true);
+  dv.setUint32(24, rate, true); dv.setUint32(28, rate * 2, true); dv.setUint16(32, 2, true); dv.setUint16(34, 16, true); put(36, 'data'); dv.setUint32(40, n * 2, true);
+  for (let i = 0; i < n; i++) { const v = Math.max(-1, Math.min(1, samples[i])); dv.setInt16(44 + i * 2, v < 0 ? v * 0x8000 : v * 0x7fff, true); }
+  return new Blob([dv], { type: 'audio/wav' });
+}

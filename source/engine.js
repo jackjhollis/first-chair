@@ -493,7 +493,7 @@ class Transport {
   constructor(doc) {
     this.doc = doc; this.state = 'stopped'; this.pos = 0; this.rate = 1; this.loop = null;
     this.opts = { countIn: true, click: true, autoSpeed: 0, maxRate: 1.5 };
-    this.segs = []; this.handlers = {}; this.timer = null; this.endTimer = null; this.count = null;
+    this.segs = []; this.handlers = {}; this.timer = null; this.endTimer = null; this.count = null; this.queue = null;
   }
   on(ev, fn) { (this.handlers[ev] = this.handlers[ev] || []).push(fn); }
   emit(ev, arg) { (this.handlers[ev] || []).forEach(fn => fn(arg)); }
@@ -534,6 +534,18 @@ class Transport {
     this.schedule();
     this.emit('start');
   }
+  /* Play a planned list of stretches, each { audioT0, scoreT0, scoreEnd, rate } with its own place on the audio clock.
+     Listen back uses this to put the band under a recorded take exactly as it ran: same bars, same tempo, same loops. */
+  replay(plan) {
+    Sound.ensure(); this.halt();
+    if (!plan.length) return false;
+    this.queue = plan.slice(1); this.state = 'playing';
+    this.pushSeg(Object.assign({ pass: 0, replay: true }, plan[0]));
+    this.timer = setInterval(() => this.schedule(), 25);
+    this.schedule();
+    this.emit('start');
+    return true;
+  }
   pushSeg(seg) {
     const ev = this.doc.events, bt = this.doc.beats, xv = this.doc.extras || [];
     let i = 0; while (i < ev.length && ev[i].t < seg.scoreT0 - 1e-6) i++;
@@ -561,7 +573,11 @@ class Transport {
         if (this.opts.click) Sound.click(Math.max(toAudio(b.t), ctx.currentTime), b.accent, 0.8);
       }
       if (seg.audioEnd >= horizon) break;
-      if (this.loop) {
+      if (this.queue) {
+        if (!this.queue.length) { if (!this.endTimer) this.endTimer = setTimeout(() => this.finish(), Math.max(0, (seg.audioEnd - ctx.currentTime) * 1000 + 60)); break; }
+        seg = Object.assign({ pass: seg.pass + 1, replay: true }, this.queue.shift());
+        this.pushSeg(seg);
+      } else if (this.loop) {
         let rate = seg.rate;
         if (this.opts.autoSpeed > 0) rate = Math.min(Math.max(seg.rate, this.opts.maxRate), seg.rate + this.opts.autoSpeed);
         const [ra, rb] = this.range();
@@ -576,7 +592,7 @@ class Transport {
   }
   halt() {
     clearInterval(this.timer); clearTimeout(this.endTimer); this.timer = this.endTimer = null;
-    Sound.silence(); this.segs = []; this.count = null;
+    Sound.silence(); this.segs = []; this.count = null; this.queue = null;
   }
   pause() { if (!this.playing) return; this.pos = this.now(); this.halt(); this.state = 'stopped'; this.emit('stop', { ended: false }); }
   finish() { this.pos = this.range()[0]; this.halt(); this.state = 'stopped'; this.emit('stop', { ended: true }); }
@@ -586,6 +602,7 @@ class Transport {
   }
   setRate(r) {
     r = Math.max(0.3, Math.min(2, r));
+    if (this.queue) this.pause(); // a take being played back keeps the tempo it was played at
     if (this.playing) { const p = this.now(); this.halt(); this.rate = r; this.pos = p; this.state = 'playing'; this.pushSeg({ audioT0: Sound.ctx.currentTime + 0.06, scoreT0: p, scoreEnd: this.range()[1], rate: r, pass: 0, replant: true }); this.timer = setInterval(() => this.schedule(), 25); this.schedule(); }
     else this.rate = r;
     this.emit('rate', r);
