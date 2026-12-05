@@ -73,6 +73,55 @@ function partIdOf(name) {
 }
 const sectionOf = name => partIdOf(name).section;
 const partSlug = name => String(name).toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'part';
+/* One song can sit in the library as several charts (parts that could not be lined up are published one each).
+   These fold charts back into songs, by title. "Road Trip (Alto 1)" belongs to "Road Trip". */
+function songTitleOf(c) {
+  const t = String(c.title || '').trim(), m = /^(.*\S)\s*\(([^()]*)\)$/.exec(t);
+  if (m) {
+    const norm = x => String(x).toLowerCase().replace(/\s+/g, ' ').trim(), inside = norm(m[2]), names = (c.partNames || []).map(norm);
+    if (!inside || inside === names.join(', ') || names.includes(inside)) return m[1];
+  }
+  return t || 'Untitled';
+}
+function songKeyOf(c) { return songTitleOf(c).toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim() || String(c.id); }
+function chartLabelIn(c, song) { // what this chart is, within its song
+  const t = String(c.title || ''), m = t.startsWith(song) ? /^\s*\((.*)\)$/.exec(t.slice(song.length)) : null;
+  return m && m[1] ? m[1] : ((c.partNames || []).length > 1 ? 'Whole band, ' + c.partNames.length + ' parts' : t);
+}
+function groupSongs(charts) { // in the order the charts come, newest first
+  const out = [], by = {};
+  for (const c of charts) {
+    const k = songKeyOf(c); let g = by[k];
+    if (!g) { g = by[k] = { key: k, title: songTitleOf(c), composer: '', charts: [] }; out.push(g); }
+    g.charts.push(c); if (!g.composer && c.composer) g.composer = c.composer;
+  }
+  return out;
+}
+// the dashboard looks at songs: a song in several charts becomes one line, with its results put together
+function foldSongs(band, R) {
+  const groups = groupSongs(band.charts.filter(c => !c.archived));
+  if (groups.every(g => g.charts.length === 1)) return { band, R };
+  const charts = [], RC = Object.assign({}, R.charts), idOf = {};
+  for (const g of groups) {
+    if (g.charts.length === 1) { charts.push(g.charts[0]); continue; }
+    const id = 'song:' + g.key, v = { id, title: g.title, composer: g.composer, bars: 0, map: {}, partNames: [], added: 0, archived: false, check: [] }, cc = { parts: {}, bars: {} };
+    for (const c of g.charts) {
+      idOf[c.id] = id; v.bars = Math.max(v.bars, c.bars || 0); v.added = Math.max(v.added, c.added || 0);
+      for (const k in (c.map || {})) v.map[k] = 0;
+      const r = R.charts && R.charts[c.id]; if (!r) continue;
+      for (const k in r.parts) {
+        const a = cc.parts[k], b = r.parts[k];
+        if (!a) { cc.parts[k] = b; continue; }
+        const late = (b.last || 0) >= (a.last || 0) ? b : a, top = (b.best == null ? -1 : b.best) > (a.best == null ? -1 : a.best) ? b : a;
+        cc.parts[k] = Object.assign({}, late, { n: (a.n || 0) + (b.n || 0), full: (a.full || 0) + (b.full || 0), secs: (a.secs || 0) + (b.secs || 0), best: top.best, bestTempo: top.bestTempo });
+      }
+      for (const no in (r.bars || {})) { const x = cc.bars[no] || (cc.bars[no] = [0, 0]); x[0] += r.bars[no][0]; x[1] += r.bars[no][1]; }
+    }
+    RC[id] = cc; charts.push(v);
+  }
+  return { band: Object.assign({}, band, { charts }), R: Object.assign({}, R, { charts: RC, feed: (R.feed || []).map(f => { if (!idOf[f[2]]) return f; const g = f.slice(); g[2] = idOf[f[2]]; return g; }) }) };
+}
+
 function sortParts(parts) { // score order: reeds, brass, rhythm
   const rank = p => { const id = partIdOf(p.name), i = SCORE_ORDER.indexOf(id.fam); return (i < 0 ? 99 : i) * 10 + (id.num || 0); };
   return parts.map((p, i) => [rank(p), i, p]).sort((a, b) => a[0] - b[0] || a[1] - b[1]).map(x => x[2]);

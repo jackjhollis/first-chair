@@ -69,6 +69,7 @@ const Desk = {
     try { const j = await this.call('dir.get'); this.data = j; this.loadedAt = Date.now(); if (!this.band()) this.bandId = null; const b = this.band(); if (b) this.bandId = b.id; }
     catch (e) { if (!quiet) toast(e.message); }
   },
+  openSongs: new Set(),
   keep(band) { // put a changed band back into what we hold
     if (!band) return; const i = this.data.bands.findIndex(b => b.id === band.id);
     if (i >= 0) this.data.bands[i] = band; else this.data.bands.push(band);
@@ -98,7 +99,7 @@ const Desk = {
     wrap(`<div class="desk-top"><h1>Director’s desk</h1><button type="button" class="link" data-act="signout">Sign out</button></div>
       <div class="band-tabs">${live.map(b => `<button type="button" class="chip" data-band="${esc(b.id)}" aria-pressed="${band && b.id === band.id && !this.newBand}">${esc(b.name)}</button>`).join('')}<button type="button" class="chip add" data-act="newband" aria-pressed="${this.newBand || !live.length}">New band</button></div>
       ${this.newBand || !live.length ? `<div class="card-plain">${live.length ? '' : '<p>Make your first band. Each band gets its own code for students and its own charts.</p>'}${newForm}</div>` : ''}
-      ${band && !this.newBand ? `<div class="band-head"><div><h2>${esc(band.name)}</h2><p class="muted">${band.parts.length} ${band.parts.length === 1 ? 'part' : 'parts'}, ${band.charts.filter(c => !c.archived).length} ${band.charts.filter(c => !c.archived).length === 1 ? 'chart' : 'charts'}</p></div>
+      ${band && !this.newBand ? `<div class="band-head"><div><h2>${esc(band.name)}</h2><p class="muted">${band.parts.length} ${band.parts.length === 1 ? 'part' : 'parts'}, ${(() => { const lc = band.charts.filter(c => !c.archived), ns = groupSongs(lc).length; return ns === lc.length ? lc.length + (lc.length === 1 ? ' chart' : ' charts') : ns + (ns === 1 ? ' song' : ' songs') + ' in ' + lc.length + ' charts'; })()}</p></div>
         <div class="code-wrap"><span class="code-label">Band code</span><div class="code-box" aria-label="Band code ${esc(band.code.split('').join(' '))}">${esc(band.code)}</div><button type="button" class="btn small" data-act="copylink">Copy student link</button></div></div>
         <div class="seg desk-seg" role="group" aria-label="Section of the desk">${[['dashboard', 'Dashboard'], ['charts', 'Charts'], ['parts', 'Parts and settings']].map(([k, l]) => `<button type="button" data-tab="${k}" aria-pressed="${this.tab === k}">${l}</button>`).join('')}</div>
         <div id="deskBody"></div>` : ''}
@@ -135,19 +136,42 @@ const Desk = {
         ${unused.length ? `<p class="read-line">Not given to anyone yet: ${esc(unused.map(o => o.label).join(', '))}.</p>` : ''}
         <div class="review-acts"><button type="button" class="btn primary" data-act="publish"${this.busy ? ' disabled' : ''}>${this.busy ? 'Publishing…' : 'Publish to ' + esc(band.name)}</button><button type="button" class="btn" data-act="discard">Discard</button></div>` : '<div class="review-acts"><button type="button" class="btn" data-act="discard">Close</button></div>'}</div>`;
     }
-    const row = c => {
-      const cr = res.charts[c.id], played = cr ? Object.keys(cr.parts).length : 0, assigned = Object.keys(c.map || {}).length;
-      const bs = cr ? Object.values(cr.parts).filter(x => x.best != null).map(x => x.best) : [], avg = bs.length ? Math.round(bs.reduce((a, b) => a + b, 0) / bs.length) : null;
-      const edit = this.editing === c.id ? `<div class="edit"><div class="review-fields"><label>Title<input data-edit="title" value="${esc(c.title)}" maxlength="120"></label><label>Note to students<input data-edit="note" value="${esc(c.note || '')}" maxlength="400"></label></div>${this.mapTable(this.editRows, c.partNames.map(n => ({ label: n })))}<div class="review-acts"><button type="button" class="btn primary" data-act="edit-save" data-id="${esc(c.id)}">Save</button><button type="button" class="btn" data-act="edit-cancel">Cancel</button><button type="button" class="btn danger" data-act="clear" data-id="${esc(c.id)}">Clear this chart’s results</button></div></div>` : '';
-      return `<li class="chart-row"><div class="chart-main"><div class="piece-name">${esc(c.title)}</div><div class="piece-meta">${esc([c.composer, 'added ' + new Date(c.added).toLocaleDateString(undefined, { day: 'numeric', month: 'short' }), assigned + ' of ' + band.parts.length + ' parts have it'].filter(Boolean).join(' · '))}</div>${c.note ? `<div class="piece-parts">Note: ${esc(c.note)}</div>` : ''}
-        <div class="chart-stat">${played ? `${played} ${played === 1 ? 'part has' : 'parts have'} played it${avg != null ? ', average best full run ' + avg + '%' : ''}` : 'Nobody has played it yet'}${c.check && c.check.length ? ` · ${c.check.length} ${c.check.length === 1 ? 'bar' : 'bars'} to check against the print (${c.check.slice(0, 8).join(', ')}${c.check.length > 8 ? '…' : ''})` : ''}</div></div>
-        <div class="chart-acts"><button type="button" class="btn small" data-act="open" data-id="${esc(c.id)}">Open</button><button type="button" class="btn small" data-act="edit" data-id="${esc(c.id)}">Edit</button><button type="button" class="btn small" data-act="archive" data-id="${esc(c.id)}">Archive</button></div>${edit}</li>`;
+    const fmtDay = t => new Date(t).toLocaleDateString(undefined, { day: 'numeric', month: 'short' });
+    const statOf = cs => { // what has come back for these charts, by part
+      const keys = new Set(), bs = [];
+      for (const c of cs) { const cr = res.charts[c.id]; if (!cr) continue; for (const k in cr.parts) { keys.add(k); if (cr.parts[k].best != null) bs.push(cr.parts[k].best); } }
+      const n = keys.size, avg = bs.length ? Math.round(bs.reduce((a, b) => a + b, 0) / bs.length) : null;
+      return n ? `${n} ${n === 1 ? 'part has' : 'parts have'} played it${avg != null ? ', average best full run ' + avg + '%' : ''}` : 'Nobody has played it yet';
     };
-    const live = band.charts.filter(c => !c.archived), old = band.charts.filter(c => c.archived);
+    const checkOf = c => (c.check && c.check.length ? `${c.check.length} ${c.check.length === 1 ? 'bar' : 'bars'} to check against the print (${c.check.slice(0, 8).join(', ')}${c.check.length > 8 ? '…' : ''})` : '');
+    const givenTo = c => sortParts(band.parts.filter(q => c.map && c.map[q.key] != null)).map(q => q.name);
+    const editOf = c => (this.editing === c.id ? `<div class="edit"><div class="review-fields"><label>Title<input data-edit="title" value="${esc(c.title)}" maxlength="120"></label><label>Note to students<input data-edit="note" value="${esc(c.note || '')}" maxlength="400"></label></div>${this.mapTable(this.editRows, c.partNames.map(n => ({ label: n })))}<div class="review-acts"><button type="button" class="btn primary" data-act="edit-save" data-id="${esc(c.id)}">Save</button><button type="button" class="btn" data-act="edit-cancel">Cancel</button><button type="button" class="btn danger" data-act="clear" data-id="${esc(c.id)}">Clear this chart’s results</button></div></div>` : '');
+    const acts = c => `<button type="button" class="btn small" data-act="open" data-id="${esc(c.id)}">Open</button><button type="button" class="btn small" data-act="edit" data-id="${esc(c.id)}">Edit</button><button type="button" class="btn small" data-act="archive" data-id="${esc(c.id)}">Archive</button>`;
+    const order = sortParts(band.parts).map(q => q.key), rank = c => { if ((c.partNames || []).length > 1) return -1; const ix = Object.keys(c.map || {}).map(k => order.indexOf(k)).filter(i => i >= 0); return ix.length ? Math.min(...ix) : 999; }; // whole-band charts first, then score order
+    const song = g => {
+      const cs = g.charts.slice().sort((x, y) => rank(x) - rank(y)), one = cs.length === 1, c0 = cs[0], key = band.id + ':' + g.key, open = this.openSongs.has(key) || cs.some(c => c.id === this.editing), sid = 'song-' + g.key.replace(/[^a-z0-9]+/g, '-');
+      const have = new Set(cs.flatMap(c => Object.keys(c.map || {}))).size;
+      const meta = [g.composer, one ? '' : cs.length + ' charts, one for each part', 'added ' + fmtDay(Math.max(...cs.map(c => c.added || 0))), have + ' of ' + band.parts.length + ' parts have it'].filter(Boolean).join(' · ');
+      let inside;
+      if (one) {
+        const to = givenTo(c0), not = sortParts(band.parts.filter(q => !(c0.map && c0.map[q.key] != null))).map(q => q.name), chk = checkOf(c0);
+        inside = `<div class="song-detail">${c0.note ? `<p><b>Note to students:</b> ${esc(c0.note)}</p>` : ''}<p><b>Parts with this chart:</b> ${to.length ? esc(to.join(', ')) : 'none yet'}</p>${not.length && to.length ? `<p><b>Not in this chart:</b> ${esc(not.join(', '))}</p>` : ''}<p>${c0.bars ? c0.bars + ' bars' : ''}${c0.bars && chk ? ' · ' : ''}${chk}</p>${editOf(c0)}</div>`;
+      } else {
+        inside = `<ul class="song-charts">${cs.map(c => { const to = givenTo(c), chk = checkOf(c), lab = chartLabelIn(c, g.title); return `<li class="chart-row sub"><div class="chart-main"><div class="sub-name">${esc(lab)}</div><div class="chart-stat">${[to.length ? (to.join(', ') === lab ? '' : 'For ' + esc(to.join(', '))) : 'Not given to any part', statOf([c]), chk, c.note ? 'Note: ' + esc(c.note) : '', 'added ' + fmtDay(c.added)].filter(Boolean).join(' · ')}</div></div><div class="chart-acts">${acts(c)}</div>${editOf(c)}</li>`; }).join('')}</ul>`;
+      }
+      return `<li class="song${open ? ' open' : ''}"><div class="song-head"><button type="button" class="song-toggle" data-act="song" data-key="${esc(key)}" aria-expanded="${open}" aria-controls="${sid}"><i class="chev" aria-hidden="true"></i><span class="song-text"><span class="piece-name">${esc(g.title)}</span><span class="piece-meta">${esc(meta)}</span><span class="chart-stat">${statOf(cs)}</span></span></button>
+        <div class="chart-acts">${one ? acts(c0) : `<button type="button" class="btn small" data-act="song-archive" data-ids="${esc(cs.map(c => c.id).join(','))}">Archive all ${cs.length}</button>`}</div></div>
+        <div class="song-body" id="${sid}"${open ? '' : ' hidden'}>${open ? inside : ''}</div></li>`;
+    };
+    const live = groupSongs(band.charts.filter(c => !c.archived)), oldCharts = band.charts.filter(c => c.archived), old = groupSongs(oldCharts);
+    const many = live.filter(g => g.charts.length > 1).length, allOpen = live.length && live.every(g => this.openSongs.has(band.id + ':' + g.key));
+    const archRow = g => { const ids = esc(g.charts.map(c => c.id).join(',')), n = g.charts.length;
+      return `<div class="arch-row"><span>${esc(g.title)}${n > 1 ? ` <small>${n} charts</small>` : ''}</span><button type="button" class="btn small" data-act="song-restore" data-ids="${ids}">Restore${n > 1 ? ' all' : ''}</button><button type="button" class="btn small danger" data-act="song-delete" data-ids="${ids}">Delete ${n > 1 ? 'all ' : ''}for good</button></div>${n > 1 ? `<details class="arch-more"><summary>Show the ${n} charts</summary>${g.charts.map(c => `<div class="arch-row"><span>${esc(chartLabelIn(c, g.title))}</span><button type="button" class="btn small" data-act="restore" data-id="${esc(c.id)}">Restore</button><button type="button" class="btn small danger" data-act="delete" data-id="${esc(c.id)}">Delete for good</button></div>`).join('')}</details>` : ''}`; };
     return `<div class="dropzone desk-drop" id="deskDrop"><div><h2>Drop a chart here</h2><p>One PDF with every part in it, the separate part PDFs together, or a MusicXML or MIDI file. Or <button type="button" class="link" data-act="choose">choose files</button>. First Chair reads the parts, matches them to ${esc(band.name)}, and each student sees their own.</p></div><p class="fine">PDFs need to be the ones saved from a notation program. Scans cannot be read.</p></div>
       ${review}
-      <ul class="pieces chart-list">${live.length ? live.map(row).join('') : '<li class="empty-row">No charts yet. Drop one in above.</li>'}</ul>
-      ${old.length ? `<details class="archived"><summary>${old.length} archived ${old.length === 1 ? 'chart' : 'charts'}</summary>${old.map(c => `<div class="arch-row"><span>${esc(c.title)}</span><button type="button" class="btn small" data-act="restore" data-id="${esc(c.id)}">Restore</button><button type="button" class="btn small danger" data-act="delete" data-id="${esc(c.id)}">Delete for good</button></div>`).join('')}</details>` : ''}`;
+      ${live.length > 1 ? `<div class="song-bar"><span class="muted">${live.length} songs${many ? ', ' + band.charts.filter(c => !c.archived).length + ' charts' : ''}</span><button type="button" class="link" data-act="songs-all">${allOpen ? 'Close all' : 'Open all'}</button></div>` : ''}
+      <ul class="pieces chart-list songs">${live.length ? live.map(song).join('') : '<li class="empty-row">No charts yet. Drop one in above.</li>'}</ul>
+      ${old.length ? `<details class="archived"><summary>${oldCharts.length} archived ${oldCharts.length === 1 ? 'chart' : 'charts'}${old.length < oldCharts.length ? ' in ' + old.length + (old.length === 1 ? ' song' : ' songs') : ''}</summary>${old.map(archRow).join('')}</details>` : ''}`;
   },
   partsHtml(band) {
     const groups = SECTIONS.map(s => ({ s, parts: sortParts(band.parts).filter(p => sectionOf(p.name) === s.key) })).filter(g => g.parts.length);
@@ -201,6 +225,11 @@ const Desk = {
     const band = this.band();
     try { const j = await this.call('dir.chart', Object.assign({ bandId: band.id, chart: Object.assign({ id }, change) }, extra || {})); this.keep(j.band); } catch (e) { toast(e.message, 6000); }
     this.render();
+  },
+  async songChange(ids, change, extra) { // every chart of one song in a single save
+    const band = this.band(); this.busy = true;
+    try { const j = await this.call('dir.chart', Object.assign({ bandId: band.id, ids, chart: change || {} }, extra || {})); this.keep(j.band); } catch (e) { toast(e.message, 6000); }
+    this.busy = false; this.render();
   },
   async bandChange(band, body, after) {
     this.busy = true;
@@ -261,10 +290,15 @@ const Desk = {
       else if (act === 'publish') this.publish();
       else if (act === 'discard') { this.pending = null; this.renderBody(); }
       else if (act === 'open') { const c = band.charts.find(x => x.id === id); if (c) openPiece({ id: 'dc-' + c.id, kind: 'band', director: true, title: c.title, composer: c.composer || '', bandId: band.id, chartId: c.id, xmlIndex: null, partNames: c.partNames }); }
-      else if (act === 'edit') { const c = band.charts.find(x => x.id === id); this.editing = id; this.editVals = {}; this.editRows = sortParts(band.parts.map(p => ({ key: p.key, name: p.name, sel: c.map && c.map[p.key] != null ? c.map[p.key] : '' }))); this.renderBody(); }
+      else if (act === 'edit') { const c = band.charts.find(x => x.id === id); this.openSongs.add(band.id + ':' + songKeyOf(c)); this.editing = id; this.editVals = {}; this.editRows = sortParts(band.parts.map(p => ({ key: p.key, name: p.name, sel: c.map && c.map[p.key] != null ? c.map[p.key] : '' }))); this.renderBody(); }
       else if (act === 'edit-cancel') { this.editing = null; this.renderBody(); }
       else if (act === 'edit-save') { const map = {}; for (const r of this.editRows) if (r.sel !== '') map[r.key] = +r.sel; this.editing = null; await this.chartChange(id, Object.assign({ map }, this.editVals || {})); toast('Saved.'); }
       else if (act === 'clear') { if (!this.armed(t, 'Press again to clear the results')) return; try { await this.call('dir.clear', { bandId: band.id, id }); await this.load(); toast('Results cleared for that chart.'); } catch (x) { toast(x.message); } this.editing = null; this.render(); }
+      else if (act === 'song') { const k = t.dataset.key; if (this.openSongs.has(k)) { this.openSongs.delete(k); if (this.editing) this.editing = null; } else this.openSongs.add(k); this.renderBody(); const b = [...host.querySelectorAll('.song-toggle')].find(x => x.dataset.key === k); if (b) b.focus(); }
+      else if (act === 'songs-all') { const keys = groupSongs(band.charts.filter(c => !c.archived)).map(g => band.id + ':' + g.key); if (keys.every(k => this.openSongs.has(k))) { keys.forEach(k => this.openSongs.delete(k)); this.editing = null; } else keys.forEach(k => this.openSongs.add(k)); this.renderBody(); }
+      else if (act === 'song-archive') { if (this.armed(t, 'Press again to archive them all')) { await this.songChange(t.dataset.ids.split(','), { archived: true }); toast('Archived. They are under the archived charts at the bottom if you need them back.', 6000); } }
+      else if (act === 'song-restore') await this.songChange(t.dataset.ids.split(','), { archived: false });
+      else if (act === 'song-delete') { if (this.armed(t, 'Press again to delete for good')) await this.songChange(t.dataset.ids.split(','), {}, { remove: true }); }
       else if (act === 'archive') await this.chartChange(id, { archived: true });
       else if (act === 'restore') await this.chartChange(id, { archived: false });
       else if (act === 'delete') { if (this.armed(t, 'Press again to delete for good')) await this.chartChange(id, {}, { remove: true }); }

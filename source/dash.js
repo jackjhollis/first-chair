@@ -52,6 +52,7 @@ const Dash = {
       host.innerHTML = `<div class="dash-empty"><h3>No practice has come in yet</h3><p>Once students join with the band code and play a chart with marking switched on, their practice shows up here by part: who is practising, how each part is going on each chart, and the bars the band keeps missing.</p><div class="review-acts"><button type="button" class="btn" data-dash="sample">See it with sample data</button><button type="button" class="btn" data-dash="refresh">Check again</button></div></div>`;
       return;
     }
+    { const f = foldSongs(band, R); band = f.band; R = f.R; }
     const parts = sortParts(band.parts), charts = band.charts.filter(c => !c.archived), N = this.range;
     const days = dayList(today, N), prev = dayList(today, N, N), sec = p => sectionOf(p.name);
     const cell = (d, k) => (R.days[d] && R.days[d][k]) || [0, 0];
@@ -118,7 +119,7 @@ const Dash = {
       const bad = nos.filter(no => rate(no) != null && rate(no) >= 0.25), ranges = [];
       for (const no of bad) { const l = ranges[ranges.length - 1]; if (l && no - l.b <= 1) { l.b = no; l.r = Math.max(l.r, rate(no)); } else ranges.push({ a: no, b: no, r: rate(no) }); }
       const worst = ranges.sort((x, y) => y.r - x.r).slice(0, 3).map(x => (x.a === x.b ? 'bar ' + x.a : 'bars ' + x.a + '–' + x.b)).join(', ');
-      progress = `<section class="panel"><div class="panel-head"><h3>Progress on a chart</h3><label class="field">Chart <select data-dash="chart">${charts.map(c => `<option value="${esc(c.id)}"${c.id === ch.id ? ' selected' : ''}>${esc(c.title)}</option>`).join('')}</select></label></div>
+      progress = `<section class="panel"><div class="panel-head"><h3>Progress on a song</h3><label class="field">Song <select data-dash="chart">${charts.map(c => `<option value="${esc(c.id)}"${c.id === ch.id ? ' selected' : ''}>${esc(c.title)}</option>`).join('')}</select></label></div>
         <div class="legend"><span><i class="lg-bar"></i>Best full run</span><span><i class="lg-dot"></i>Latest take</span><span class="lg-note">Bar colour shows the section</span></div>
         <div class="prog"><div class="paxis"><span class="hname"></span><div class="pscale"><span>0</span><span>25</span><span>50</span><span>75</span><span>100%</span></div><span class="pval"></span><span class="pmeta"></span></div>${rows.map(prow).join('') || '<p class="muted">No parts are set for this chart.</p>'}</div>
         <div class="trouble"><h4>Bars the band is missing</h4>${nos.length ? `<p class="panel-sub">${worst ? 'Most missed: ' + esc(worst) + '.' : 'No bar stands out yet.'} Every part's marks are added together.</p><div class="tstrip">${strip}</div>

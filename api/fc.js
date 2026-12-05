@@ -133,6 +133,18 @@ const ops = {
     const { v: doc, etag } = await readJson(F.bands, { bands: [] }, true);
     const band = doc.bands.find(b => b.id === body.bandId); if (!band) return fail(404, 'That band no longer exists.');
     const inc = body.chart || {}; let chart = inc.id && band.charts.find(c => c.id === inc.id);
+    if (Array.isArray(body.ids)) { // every chart of one song, changed in a single save
+      const ids = new Set(body.ids.slice(0, 200).map(String)), hit = band.charts.filter(c => ids.has(c.id));
+      if (!hit.length) return fail(404, 'Those charts no longer exist.');
+      if (body.remove) {
+        if (hit.some(c => !c.archived)) return fail(400, 'Archive the charts first.');
+        for (const c of hit) await store.remove(chartFile(band.id, c.id));
+        band.charts = band.charts.filter(c => !ids.has(c.id));
+      } else if (inc.archived != null) for (const c of hit) c.archived = !!inc.archived;
+      else return fail(400, 'Nothing to change.');
+      try { await writeJson(F.bands, doc, etag ? { ifMatch: etag } : { create: true }); } catch (e) { if (e.code === 'conflict') return fail(409, 'The library changed in another window. Reload and try again.'); throw e; }
+      return json({ ok: true, band });
+    }
     if (inc.id && !chart) return fail(404, 'That chart no longer exists.');
     if (body.remove) {
       if (!chart) return fail(404, 'That chart no longer exists.');
