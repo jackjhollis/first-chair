@@ -27,20 +27,20 @@ async function filesToChart(files, say) {
         else if (ext === 'xml' || ext === 'musicxml') xml = await f.text();
         else throw new Error('only PDF, MusicXML (.musicxml, .xml, .mxl) and MIDI files can be read.');
         const meta = parseXmlMeta(xml);
-        sources.push({ xml, partNames: meta.partNames.length ? meta.partNames : ['Part'], bars: (xml.split('</part>')[0].match(/<measure\b/g) || []).length, check: [] });
+        sources.push({ xml, partNames: meta.partNames.length ? meta.partNames : ['Part'], bars: (xml.split('</part>')[0].match(/<measure\b/g) || []).length, check: [], warnings: [], swing: false });
         title = title || meta.title || base; composer = composer || meta.composer || '';
       }
     } catch (e) { problems.push(f.name + ': ' + (e.message === 'offline' ? 'this file type needs an internet connection the first time.' : e.message)); }
   }
   let separate = false, counts = null;
-  const src = (score, meta) => { const e = pdfEntry(score, meta, 'x'); title = title || e.title; composer = composer || e.composer; return { xml: e.xml, partNames: e.partNames, bars: score.report.bars, check: [...new Set(score.report.flags.map(x => x.bar))].sort((a, b) => a - b) }; };
+  const src = (score, meta) => { const e = pdfEntry(score, meta, 'x'); title = title || e.title; composer = composer || e.composer; return { xml: e.xml, partNames: e.partNames, bars: score.report.bars, check: [...new Set(score.report.flags.map(x => x.bar))].sort((a, b) => a - b), warnings: score.report.warnings || [], swing: !!meta.swing, tempo: (score.report.tempos && score.report.tempos[0] && score.report.tempos[0].bpm) || meta.tempo || null }; };
   if (pdfItems.length === 1) { const it = pdfItems[0]; sources.push(src(it.score, Object.assign({}, it.meta, { partNames: it.score.parts.map((p, i) => it.meta.partNames[i] || (it.score.parts.length === 1 ? it.name : '')) }))); }
   else if (pdfItems.length) {
     const merged = PS.combine(pdfItems);
     if (merged.same) sources.push(src(merged.score, merged.meta));
     else { separate = true; counts = merged.counts; for (const it of pdfItems) sources.push(src(it.score, Object.assign({}, it.meta, { partNames: it.score.parts.map((p, k) => it.meta.partNames[k] || it.name || '') }))); }
   }
-  return { title: title || 'Untitled', composer, note: '', sources, separate, counts, problems };
+  return { title: title || 'Untitled', composer, note: '', sources, separate, counts, problems, swing: sources.some(x => x.swing), tempo: (sources.find(x => x.tempo) || {}).tempo || null };
 }
 
 const Desk = {
@@ -115,7 +115,8 @@ const Desk = {
     if (this.tab === 'charts') host.innerHTML = this.chartsHtml(band); else host.innerHTML = this.partsHtml(band);
   },
   mapTable(rows, opts) {
-    return `<table class="map"><thead><tr><th>Band part</th><th>Plays this part from the chart</th></tr></thead><tbody>${rows.map((r, i) => `<tr><td><i class="sw sec-${sectionOf(r.name)}"></i>${esc(r.name)}${r.isNew ? ' <span class="level yours">new part</span>' : ''}</td><td><select data-row="${i}" aria-label="Chart part for ${esc(r.name)}"><option value="">Not in this chart</option>${opts.map((o, k) => `<option value="${k}"${String(r.sel) === String(k) ? ' selected' : ''}>${esc(o.label)}</option>`).join('')}</select></td></tr>`).join('')}</tbody></table>`;
+    const sounds = opts.some(o => o.tr != null);
+    return `<table class="map${sounds ? ' wide' : ''}"><thead><tr><th>Band part</th><th>Plays this part from the chart</th>${sounds ? '<th>Sounds</th>' : ''}</tr></thead><tbody>${rows.map((r, i) => { const o = r.sel !== '' ? opts[+r.sel] : null; return `<tr><td><i class="sw sec-${sectionOf(r.name)}"></i>${esc(r.name)}${r.isNew ? ' <span class="level yours">new part</span>' : ''}</td><td><select data-row="${i}" aria-label="Chart part for ${esc(r.name)}"><option value="">Not in this chart</option>${opts.map((q, k) => `<option value="${k}"${String(r.sel) === String(k) ? ' selected' : ''}>${esc(q.label)}</option>`).join('')}</select></td>${sounds ? `<td>${o ? `<select data-tr="${r.sel}" aria-label="How ${esc(o.label)} sounds">${TRANSPOSE_CHOICES.map(([v, l]) => `<option value="${v}"${v === o.tr ? ' selected' : ''}>${esc(l)}</option>`).join('')}${TRANSPOSE_CHOICES.some(([v]) => v === o.tr) ? '' : `<option value="${o.tr}" selected>${o.tr > 0 ? '+' : ''}${o.tr} semitones</option>`}</select>` : ''}</td>` : ''}</tr>`; }).join('')}</tbody></table>`;
   },
   chartsHtml(band) {
     const p = this.pending, res = this.data.results[band.id] || { charts: {} };
@@ -127,6 +128,8 @@ const Desk = {
         ${p.sources.length ? `<h3>Check the parts, then publish</h3>
         <div class="review-fields"><label>Title<input data-pend="title" value="${esc(p.title)}" maxlength="120"></label><label>Note to students (optional)<input data-pend="note" value="${esc(p.note)}" maxlength="400" placeholder="Bars 17 to 32 at 80% by Wednesday"></label></div>
         <p class="read-line">Read ${p.opts.length} ${p.opts.length === 1 ? 'part' : 'parts'}, ${bars} bars. ${checks.length ? `<b>${checks.length} ${checks.length === 1 ? 'bar does' : 'bars do'} not add up to the time signature</b> (${checks.slice(0, 14).join(', ')}${checks.length > 14 ? '…' : ''}), so compare ${checks.length === 1 ? 'it' : 'them'} with the printed part after publishing.` : 'Every bar adds up to the time signature.'}</p>
+        ${[...new Set(p.sources.flatMap(x => x.warnings || []))].map(w => `<p class="read-line warn">${esc(w)}</p>`).join('')}
+        <p class="read-line">${p.tempo ? `Tempo read from the chart: <b>${p.tempo} beats a minute</b>. ` : 'No tempo mark was found, so it will play at 120 until a student changes it. '}<label class="inline-check"><input type="checkbox" data-pend-check="swing"${p.swing ? ' checked' : ''}> Swing the eighth notes</label></p>
         ${p.separate ? `<p class="read-line"><b>The parts have different numbers of bars</b> (${p.counts.join(', ')}), so they cannot be lined up as one chart. Each part will be published on its own, without the rest of the band behind it. A part with a different count from the others has probably been misread.</p>` : ''}
         ${this.mapTable(p.rows, p.opts)}
         ${unused.length ? `<p class="read-line">Not given to anyone yet: ${esc(unused.map(o => o.label).join(', '))}.</p>` : ''}
@@ -159,9 +162,11 @@ const Desk = {
 
   /* ---------- actions ---------- */
   startReview(band, chart) {
-    const opts = chart.sources.flatMap((s, si) => s.partNames.map((n, i) => ({ label: n || 'Part ' + (i + 1), src: si, idx: i })));
+    const opts = chart.sources.flatMap((s, si) => { const trs = xmlTransposes(s.xml); return s.partNames.map((n, i) => ({ label: n || 'Part ' + (i + 1), src: si, idx: i, tr: trs[i] || 0, tr0: trs[i] || 0 })); });
     const am = autoMap(band.parts, opts.map(o => o.label));
     const rows = sortParts(band.parts.map(p => ({ key: p.key, name: p.name, isNew: false, sel: am.map[p.key] != null ? am.map[p.key] : '' })).concat(am.added.map(p => ({ key: p.key, name: p.name, isNew: true, sel: am.map[p.key] }))));
+    // a part whose name was not on the page takes its transposition from the band part it is given to
+    for (const r of rows) { const o = r.sel !== '' ? opts[+r.sel] : null; if (o && !o.tr) { const t = transposeForName(r.name); if (t) o.tr = t; } }
     this.pending = Object.assign(chart, { opts, rows });
   },
   async drop(files) {
@@ -182,7 +187,9 @@ const Desk = {
         for (const r of rows) { if (r.sel === '') continue; const o = p.opts[+r.sel]; if (o && o.src === si) map[r.key] = o.idx; }
         if (p.separate && !Object.keys(map).length) continue;
         const title = p.separate ? p.title + ' (' + s.partNames.filter(Boolean).join(', ') + ')' : p.title;
-        const j = await this.call('dir.chart', { bandId: band.id, parts: n === 0 ? parts : undefined, chart: { title, composer: p.composer, note: p.note, partNames: s.partNames, map, bars: s.bars, check: s.check }, gz: toBase64(await gzip(s.xml)) });
+        const trs = p.opts.filter(o => o.src === si).sort((x, y) => x.idx - y.idx).map(o => (o.tr !== o.tr0 ? o.tr : null));
+        const xml = trs.some(v => v != null) ? xmlSetTransposes(s.xml, trs) : s.xml;
+        const j = await this.call('dir.chart', { bandId: band.id, parts: n === 0 ? parts : undefined, chart: { title, composer: p.composer, note: p.note, partNames: s.partNames, map, bars: s.bars, check: s.check, swing: !!p.swing }, gz: toBase64(await gzip(xml)) });
         last = j.band; n++;
       }
       this.keep(last); this.pending = null;
@@ -225,7 +232,9 @@ const Desk = {
       const t = e.target;
       if (t.id === 'deskFile') { const f = [...t.files]; t.value = ''; if (f.length) this.drop(f); }
       else if (t.dataset.dash === 'chart') { Dash.chart = t.value; this.renderBody(); }
-      else if (t.dataset.row != null) { const rows = this.editing ? this.editRows : this.pending && this.pending.rows; if (rows) rows[+t.dataset.row].sel = t.value; if (!this.editing) this.renderBody(); }
+      else if (t.dataset.tr != null && this.pending) { const o = this.pending.opts[+t.dataset.tr]; if (o) o.tr = +t.value; this.renderBody(); }
+      else if (t.dataset.pendCheck && this.pending) this.pending[t.dataset.pendCheck] = t.checked;
+      else if (t.dataset.row != null) { const rows = this.editing ? this.editRows : this.pending && this.pending.rows; if (rows) { const r = rows[+t.dataset.row]; r.sel = t.value; if (!this.editing && r.sel !== '') { const o = this.pending.opts[+r.sel]; if (o && !o.tr && !o.tr0) o.tr = transposeForName(r.name); } } if (!this.editing) this.renderBody(); }
     });
     host.addEventListener('input', e => {
       const t = e.target;

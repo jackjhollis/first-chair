@@ -45,8 +45,55 @@ const Sound = {
   },
   setPartGain(i, v) { if (this.bus[i]) this.bus[i].gain.setTargetAtTime(v, this.ctx.currentTime, 0.02); },
 
-  note(part, timbreName, midi, t, dur, vel = 0.8) {
+  /* ---- sampled instruments (FluidR3 GM): loaded per chart, with the synth below as the fallback ---- */
+  samples: new Map(), sampleState: new Map(), useSamples: true,
+  sampleKey(instKey, perc) { return perc ? 'drums' : ({ bassclarinet: 'clarinet', euphonium: 'trombone', viola: 'violin', other: null }[instKey] !== undefined ? { bassclarinet: 'clarinet', euphonium: 'trombone', viola: 'violin', other: null }[instKey] : instKey); },
+  async loadSample(key) {
+    if (!key || this.sampleState.get(key)) return;
+    this.sampleState.set(key, 'loading');
+    try {
+      const r = await fetch('sounds/' + key + '.json'); if (!r.ok) throw new Error('missing');
+      const data = await r.json(); this.ensure(); const ctx = this.ctx;
+      const zones = data.zones || Object.values(data.notes);
+      await Promise.all(zones.map(async z => {
+        const bin = atob(z.file || z.pcm), u8 = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) u8[i] = bin.charCodeAt(i);
+        if (z.file) z.buffer = await ctx.decodeAudioData(u8.buffer);
+        else { const n = u8.length >> 1, b = ctx.createBuffer(1, n, z.rate), ch = b.getChannelData(0), dv = new DataView(u8.buffer); for (let i = 0; i < n; i++) ch[i] = dv.getInt16(i * 2, true) / 32768; z.buffer = b; }
+        delete z.file; delete z.pcm;
+      }));
+      this.samples.set(key, data); this.sampleState.set(key, 'ready');
+    } catch (e) { this.sampleState.set(key, 'failed'); }
+  },
+  loadFor(parts) { return Promise.all([...new Set(parts.map(p => this.sampleKey(p.instKey, p.perc)))].map(k => this.loadSample(k))); },
+  sampleNote(out, key, midi, t, dur, vel) {
+    const inst = this.samples.get(key); if (!inst) return false;
+    const ctx = this.ctx, perc = key === 'drums';
+    let z;
+    if (perc) z = inst.notes[midi] || inst.notes[{ 39: 38, 54: 42, 56: 51, 58: 49 }[midi]];
+    else z = inst.zones.find(q => midi >= q.lo && midi <= q.hi) || inst.zones.reduce((a, q) => (Math.abs((q.lo + q.hi) / 2 - midi) < Math.abs((a.lo + a.hi) / 2 - midi) ? q : a), inst.zones[0]);
+    if (!z || !z.buffer) return false;
+    const src = ctx.createBufferSource(), g = ctx.createGain(); src.buffer = z.buffer;
+    const struck = { piano: 1.6, guitar: 1.0, bass: 1.3, mallets: 0.9 }[key];
+    const peak = (perc ? 0.75 : struck ? 0.62 : 0.5) * vel;
+    if (perc) { g.gain.setValueAtTime(peak, t); src.connect(g); g.connect(out); src.start(t); src.stop(t + z.buffer.duration + 0.05); }
+    else {
+      src.playbackRate.value = Math.pow(2, (100 * midi - z.base) / 1200) * (this.a4 / 440);
+      if (z.ls > 1 && z.le > z.ls) { src.loop = true; src.loopStart = z.ls / z.rate; src.loopEnd = z.le / z.rate; }
+      const hold = Math.max(0.05, dur - Math.min(0.03, dur * 0.1)), end = t + hold;
+      g.gain.setValueAtTime(0, t); g.gain.linearRampToValueAtTime(peak, t + 0.012);
+      if (struck) g.gain.setTargetAtTime(peak * 0.2, t + 0.03, struck); // struck and plucked strings die away while held
+      g.gain.setTargetAtTime(0, end, 0.035);
+      src.connect(g); g.connect(out); src.start(t); src.stop(end + 0.25);
+    }
+    const voice = { amp: g, oscs: [src], end: t + dur + 0.3 };
+    this.voices.add(voice);
+    src.onended = () => { this.voices.delete(voice); try { g.disconnect(); } catch (e) { } };
+    return true;
+  },
+
+  note(part, timbreName, midi, t, dur, vel = 0.8, instKey) {
     const ctx = this.ctx, out = this.bus[part] || this.master;
+    if (this.useSamples && this.sampleNote(out, this.sampleKey(instKey, timbreName === 'perc'), midi, t, dur, vel)) return;
     if (timbreName === 'perc') return this.drum(out, midi, t, vel);
     const T = TIMBRES[timbreName] || TIMBRES.piano;
     const f = midiToFreq(midi, this.a4);
@@ -88,22 +135,19 @@ const Sound = {
     oscs[0].onended = () => { this.voices.delete(voice); try { amp.disconnect(); } catch (e) { } };
   },
 
-  drum(out, midi, t, vel) {
+  drum(out, gm, t, vel) { // General MIDI drum numbers
     const ctx = this.ctx, g = ctx.createGain(); g.connect(out);
-    if (midi <= 65) { // kick
-      const o = ctx.createOscillator(); o.frequency.setValueAtTime(130, t); o.frequency.exponentialRampToValueAtTime(45, t + 0.12);
-      g.gain.setValueAtTime(0.7 * vel, t); g.gain.exponentialRampToValueAtTime(0.001, t + 0.2);
-      o.connect(g); o.start(t); o.stop(t + 0.22);
-    } else {
-      const n = ctx.createBufferSource(); n.buffer = this.noise;
-      const f = ctx.createBiquadFilter();
-      const hat = midi >= 76;
-      f.type = hat ? 'highpass' : 'bandpass'; f.frequency.value = hat ? 7000 : 1900; f.Q.value = hat ? 0.7 : 0.9;
-      const len = hat ? 0.05 : 0.14;
-      g.gain.setValueAtTime((hat ? 0.25 : 0.5) * vel, t); g.gain.exponentialRampToValueAtTime(0.001, t + len);
-      n.connect(f); f.connect(g); n.start(t); n.stop(t + len + 0.02);
-      if (!hat) { const o = ctx.createOscillator(); o.frequency.value = 185; const og = ctx.createGain(); og.gain.setValueAtTime(0.3 * vel, t); og.gain.exponentialRampToValueAtTime(0.001, t + 0.08); o.connect(og); og.connect(out); o.start(t); o.stop(t + 0.1); }
-    }
+    const noise = (type, freq, q, len, level) => { const n = ctx.createBufferSource(); n.buffer = this.noise; n.loop = true; const f = ctx.createBiquadFilter(); f.type = type; f.frequency.value = freq; f.Q.value = q; g.gain.setValueAtTime(level * vel, t); g.gain.exponentialRampToValueAtTime(0.001, t + len); n.connect(f); f.connect(g); n.start(t); n.stop(t + len + 0.02); };
+    const thump = (f0, f1, len, level, dest) => { const o = ctx.createOscillator(), og = ctx.createGain(); o.frequency.setValueAtTime(f0, t); o.frequency.exponentialRampToValueAtTime(f1, t + len * 0.6); og.gain.setValueAtTime(level * vel, t); og.gain.exponentialRampToValueAtTime(0.001, t + len); o.connect(og); og.connect(dest || out); o.start(t); o.stop(t + len + 0.02); };
+    if (gm <= 36) thump(130, 45, 0.2, 0.7);                                   // bass drum
+    else if (gm === 37) noise('bandpass', 2600, 4, 0.05, 0.35);               // side stick
+    else if (gm <= 40) { noise('bandpass', 1900, 0.9, 0.14, 0.5); thump(190, 170, 0.08, 0.3); } // snare
+    else if (gm === 42 || gm === 44) noise('highpass', 7500, 0.7, 0.05, 0.22); // closed hi-hat
+    else if (gm === 46) noise('highpass', 7000, 0.7, 0.3, 0.22);              // open hi-hat
+    else if (gm === 51 || gm === 53 || gm === 59) { noise('highpass', 6000, 0.7, 0.35, 0.12); thump(3400, 3300, 0.12, 0.05); } // ride
+    else if (gm === 49 || gm === 52 || gm === 55 || gm === 57) noise('highpass', 4500, 0.5, 1.1, 0.3); // crash
+    else if (gm <= 50) { const f = { 41: 85, 43: 100, 45: 120, 47: 145, 48: 170, 50: 200 }[gm] || 130; thump(f * 1.3, f, 0.28, 0.55); } // toms
+    else noise('highpass', 5000, 0.7, 0.08, 0.2);
   },
 
   click(t, accent, vol = 1) {

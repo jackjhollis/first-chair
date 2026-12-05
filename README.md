@@ -6,6 +6,7 @@ Practice app for band students: pick a part, play along with the backing, and ge
 
 - `public/index.html` is the whole app (student side, director's desk and dashboard), built from the source files.
 - `public/pieces/index.json` is an optional list of pieces offered to everyone. Empty by default.
+- `public/sounds/` holds the instrument sounds: FluidR3 GM samples (by Frank Wen, MIT licence), taken from the WebAudioFont data set and converted to plain data files.
 - `api/fc.js` is the band library: bands, band codes, parts, charts and practice results by part.
 - `server/store.js` keeps the band library in a private Vercel Blob store.
 

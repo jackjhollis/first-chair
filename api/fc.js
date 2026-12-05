@@ -43,7 +43,7 @@ async function director(body) {
 }
 
 /* ---------- shapes ---------- */
-const publicChart = c => ({ id: c.id, title: c.title, composer: c.composer, note: c.note, added: c.added, rev: c.rev, partNames: c.partNames, map: c.map });
+const publicChart = c => ({ id: c.id, title: c.title, composer: c.composer, note: c.note, added: c.added, rev: c.rev, partNames: c.partNames, map: c.map, swing: !!c.swing });
 const publicBand = b => ({ id: b.id, name: b.name, parts: b.parts, charts: b.charts.filter(c => !c.archived).map(publicChart) });
 function cleanParts(list) {
   const out = [], seen = new Set();
@@ -151,6 +151,7 @@ const ops = {
       if (inc.composer != null) chart.composer = clean(inc.composer, 120);
       if (inc.note != null) chart.note = clean(inc.note, 400);
       if (inc.archived != null) chart.archived = !!inc.archived;
+      if (inc.swing != null) chart.swing = !!inc.swing;
       if (body.gz) {
         const buf = Buffer.from(String(body.gz), 'base64');
         if (buf.length < 20 || buf[0] !== 0x1f || buf[1] !== 0x8b) return fail(400, 'The chart did not arrive in one piece. Try again.');

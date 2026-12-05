@@ -147,7 +147,7 @@ function pdfEntry(score, meta, id) { // a piece read out of one or more PDFs
   const names = score.parts.map((p, i) => meta.partNames[i] || (score.parts.length === 1 ? 'Part' : 'Part ' + (i + 1)));
   const flags = score.report.flags, bars = [...new Set(flags.map(f => f.bar))].sort((a, b) => a - b);
   const note = '<b>Read from a PDF.</b> ' + (bars.length ? `${bars.length} of ${score.report.bars} bars did not add up to the time signature, so compare ${bars.length === 1 ? 'bar' : 'bars'} ${bars.slice(0, 12).join(', ')}${bars.length > 12 ? '…' : ''} with the printed part.` : `All ${score.report.bars} bars add up to the time signature. If a part sounds a tone out, its instrument name was not on the page: check the part list.`);
-  return { id, kind: 'import', title: meta.title || 'Untitled', composer: meta.composer || '', xml: PS.toMusicXML(score, meta, { names }), partNames: names, added: Date.now(), note };
+  return { id, kind: 'import', title: meta.title || 'Untitled', composer: meta.composer || '', xml: PS.toMusicXML(score, meta, { names }), partNames: names, added: Date.now(), note, def: { swing: !!meta.swing } };
 }
 async function importFiles(files) {
   let opened = null, n = 0; const pdfItems = [];
@@ -260,6 +260,7 @@ async function openPiece(entry) {
     $('#viewSeg').hidden = doc.parts.length === 1;
     S.mix = doc.parts.map(() => ({ vol: 0.9, mute: false, solo: false }));
     Sound.setParts(doc.parts.length); applyMix();
+    Sound.useSamples = S.settings.sounds !== false; if (Sound.useSamples) Sound.loadFor(doc.parts);
     S.tr = new Transport(doc);
     S.tr.opts.countIn = S.settings.countIn; S.tr.opts.click = S.settings.click; S.tr.opts.autoSpeed = S.settings.autoSpeed / 100;
     S.tr.on('start', () => setPlayIcon(true));
@@ -644,6 +645,7 @@ function settingsHtml() {
   </div>
   <div class="card stack"><h3>Playback</h3>
     ${S.doc ? sw('setSwing', S.doc.swing, 'Swing the eighth notes', 'For jazz charts written in straight eighths.') : ''}
+    ${sw('setSounds', S.settings.sounds !== false, 'Instrument sounds', 'The band plays with recorded saxes, brass, rhythm section and drums. Switch off on a slow connection for simpler sounds.')}
     <label class="field" for="setAuto"><span>Each loop</span><select id="setAuto"><option value="0" ${sel(0, s.autoSpeed)}>stays at the same tempo</option><option value="5" ${sel(5, s.autoSpeed)}>gets 5% faster</option><option value="10" ${sel(10, s.autoSpeed)}>gets 10% faster</option></select></label>
     <label class="field" for="setA4"><span>Tuning A =</span><input type="number" id="setA4" min="430" max="450" step="1" value="${s.a4}" style="width:84px"><span>Hz</span></label>
   </div>
@@ -881,6 +883,7 @@ function bind() {
     else if (t.id === 'setRec') s.record = t.checked;
     else if (t.id === 'setAuto') { s.autoSpeed = +t.value; if (S.tr) S.tr.opts.autoSpeed = s.autoSpeed / 100; }
     else if (t.id === 'setA4') { s.a4 = Math.max(430, Math.min(450, +t.value || 440)); Sound.a4 = s.a4; }
+    else if (t.id === 'setSounds') { S.settings.sounds = t.checked; Store.save(); Sound.useSamples = t.checked; if (t.checked && S.doc) Sound.loadFor(S.doc.parts); }
     else if (t.id === 'setSwing') { if (S.tr.playing) S.tr.pause(); S.doc.swing = t.checked; Store.piece(S.entry.id).swing = t.checked; const pos = S.tr.pos; S.doc.buildTimeline(); S.expected = S.doc.expected(S.part.index); S.marks = new Map(); S.doc.computeLayout(); renderScore(); refreshStrip(); S.tr.seek(Math.min(pos, S.doc.duration - 0.01)); }
     else if (t.id === 'tunerAs') { Tuner.readAs = +t.value; return; }
     else if (t.id === 'tunerRef') { Tuner.ref = +t.value; const d = $('#tunerDrone'); if (d && d.getAttribute('aria-pressed') === 'true') Sound.tone(Tuner.ref, true); return; }

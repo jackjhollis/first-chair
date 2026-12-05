@@ -74,6 +74,8 @@ const INSTRUMENTS = [
   { re: /piano|keys|keyboard|rhodes/i, key: 'piano', clef: 'treble', transpose: 0, timbre: 'piano', gm: 1 },
 ];
 function instrumentFor(name) {
+  // part names on real charts are abbreviated ("Trpt. 2", "Bari", "Alto 1"): the band library's reader knows them
+  if (typeof partIdOf === 'function') { const fam = partIdOf(name).fam, key = { basstrombone: 'trombone', percussion: 'drums' }[fam] || fam, hit = key && INSTRUMENTS.find(i => i.key === key); if (hit) return hit; }
   for (const i of INSTRUMENTS) if (i.re.test(name || '')) return i;
   return { key: 'other', clef: 'treble', transpose: 0, timbre: 'piano', gm: 1 };
 }

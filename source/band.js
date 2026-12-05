@@ -46,8 +46,8 @@ const PART_FAMILIES = [
   ['trombone', 'Trombone', 'tbn', /\btrombone|\btbn|\btrb|\bbone\b/],
   ['euphonium', 'Euphonium', 'low', /\beuph|\bbaritone\b/],
   ['tuba', 'Tuba', 'low', /\btuba|\bsousaphone/],
-  ['guitar', 'Guitar', 'rhythm', /\bguitar|\bgtr/],
   ['piano', 'Piano', 'rhythm', /\bpiano|\bkeyboard|\bkeys\b|\bpno/],
+  ['guitar', 'Guitar', 'rhythm', /\bguitar|\bgtr/],
   ['bass', 'Bass', 'rhythm', /\bbass\b/],
   ['drums', 'Drums', 'rhythm', /\bdrum|\bkit\b/],
   ['mallets', 'Mallets', 'rhythm', /\bvibes|\bvibraphone|\bmallet|\bglock|\bxylo|\bmarimba/],
@@ -82,6 +82,8 @@ function autoMap(bandParts, xmlNames) {
   const ids = xmlNames.map(partIdOf), map = {}, used = new Set();
   const pick = b => {
     let c = ids.map((id, i) => [id, i]).filter(x => x[0].fam === b.fam);
+    // a shared part ("Piano/Guitar") serves each instrument named in it
+    if (!c.length) { const fam = PART_FAMILIES.find(f => f[0] === b.fam), i = fam ? xmlNames.findIndex(n => fam[3].test(' ' + String(n || '').toLowerCase() + ' ')) : -1; if (i >= 0) return i; }
     if (!c.length) return null;
     const exact = c.find(x => x[0].num === b.num) || (b.num === 1 ? c.find(x => x[0].num == null) : null) || (b.num == null ? c.slice().sort((x, y) => (x[0].num || 0) - (y[0].num || 0))[0] : null);
     if (exact) return exact[1];
@@ -94,12 +96,35 @@ function autoMap(bandParts, xmlNames) {
   const added = [], unknown = [], keys = new Set(bandParts.map(p => p.key));
   ids.forEach((id, i) => {
     if (used.has(i)) return;
+    if (/\(staff \d+\)$/.test(xmlNames[i] || '')) return; // the lower staff of a two-staff part travels with the upper one
     const raw = (xmlNames[i] || '').trim(), name = id.nice || (/^(part|staff)\b/i.test(raw) ? '' : raw);
     if (!name) { unknown.push(i); return; }
     let key = partSlug(name); while (keys.has(key)) key += 'x'; keys.add(key);
     added.push({ key, name }); map[key] = i;
   });
   return { map, added, unknown };
+}
+
+// sounding pitch relative to written, by instrument family (semitones)
+const FAMILY_TRANSPOSE = { piccolo: 12, clarinet: -2, bassclarinet: -14, sopranosax: -2, altosax: -9, tenorsax: -14, barisax: -21, trumpet: -2, horn: -7, bass: -12, guitar: -12 };
+const transposeForName = name => FAMILY_TRANSPOSE[partIdOf(name).fam] || 0;
+const TRANSPOSE_CHOICES = [[0, 'As written (concert pitch)'], [-2, 'A tone lower (B\u266d trumpet, clarinet, soprano sax)'], [-9, 'A major sixth lower (E\u266d alto sax)'], [-14, 'A ninth lower (B\u266d tenor sax, bass clarinet)'], [-21, 'An octave and a sixth lower (E\u266d baritone sax)'], [-7, 'A fifth lower (horn in F)'], [-12, 'An octave lower (bass, guitar)'], [12, 'An octave higher (piccolo)']];
+// read and rewrite the transposition of each part in a MusicXML file
+function xmlTransposes(xml) {
+  const out = []; const re = /<part id="[^"]*">([\s\S]*?)<\/part>/g; let m;
+  while ((m = re.exec(xml))) { const t = /<transpose>([\s\S]*?)<\/transpose>/.exec(m[1].slice(0, 3000)); const n = tag => { const q = t && new RegExp('<' + tag + '>(-?\\d+)<').exec(t[1]); return q ? +q[1] : 0; }; out.push(t ? n('chromatic') + 12 * n('octave-change') : 0); }
+  return out;
+}
+function xmlSetTransposes(xml, list) {
+  const DIA = { 0: 0, '-1': -1, '-2': -1, '-3': -2, '-4': -2, '-5': -3, '-6': -4, '-7': -4, '-8': -5, '-9': -5, '-10': -6, '-11': -6, 1: 0, 2: 1, 3: 2, 4: 2, 5: 3, 6: 3, 7: 4, 8: 5, 9: 5, 10: 6, 11: 6 };
+  let i = -1;
+  return xml.replace(/<part id="[^"]*">[\s\S]*?<\/part>/g, part => {
+    i++; const tr = list[i]; if (tr == null) return part;
+    const cut = part.indexOf('</attributes>'); if (cut < 0) return part;
+    let head = part.slice(0, cut).replace(/<transpose>[\s\S]*?<\/transpose>/, '');
+    if (tr) { const oct = Math.trunc(tr / 12), ch = tr - oct * 12; head += `<transpose><diatonic>${DIA[ch] || 0}</diatonic><chromatic>${ch}</chromatic>${oct ? `<octave-change>${oct}</octave-change>` : ''}</transpose>`; }
+    return head + part.slice(cut);
+  });
 }
 
 /* ---------- student side ---------- */
@@ -144,7 +169,7 @@ const Band = {
     Store.save(); this.sync(); this.render();
   },
   entries(m) {
-    return (m.charts || []).map(c => ({ id: 'bc-' + c.id, kind: 'band', title: c.title, composer: c.composer || '', bandId: m.id, bandName: m.name, code: m.code, chartId: c.id, rev: c.rev, partKey: m.partKey, partName: m.partName, xmlIndex: c.map && c.map[m.partKey] != null ? c.map[m.partKey] : null, partNames: c.partNames || [], say: c.note || '', added: c.added }));
+    return (m.charts || []).map(c => ({ id: 'bc-' + c.id, kind: 'band', title: c.title, composer: c.composer || '', bandId: m.id, bandName: m.name, code: m.code, chartId: c.id, rev: c.rev, partKey: m.partKey, partName: m.partName, xmlIndex: c.map && c.map[m.partKey] != null ? c.map[m.partKey] : null, partNames: c.partNames || [], say: c.note || '', added: c.added, def: { swing: !!c.swing } }));
   },
   sync() { S.bandLib = this.list().flatMap(m => this.entries(m)); },
 

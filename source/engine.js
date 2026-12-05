@@ -20,6 +20,8 @@ function parseXmlMeta(xml) {
     m.transpose = tr ? (+txt(tr, 'chromatic') || 0) + 12 * (+txt(tr, 'octave-change') || 0) : 0;
     m.perc = m.channel === 10 || txt(p, 'clef > sign') === 'percussion' || (!!p.querySelector('unpitched') && !p.querySelector('pitch'));
     const k = p.querySelector('attributes > key > fifths'); m.fifths = k ? +k.textContent : 0;
+    // where each printed line began in the original part
+    m.breaks = new Set(); [...p.children].filter(e => e.nodeName === 'measure').forEach((me, i) => { const pr = me.querySelector(':scope > print'); if (pr && (pr.getAttribute('new-system') === 'yes' || pr.getAttribute('new-page') === 'yes')) m.breaks.add(i); });
   });
   // repeat structure, read from the first part
   if (partEls[0]) {
@@ -87,6 +89,18 @@ function unrollMeasures(reps, n) {
   return order.length ? order : [...Array(n).keys()];
 }
 
+// A drum-staff note to a General MIDI drum. Notes below middle C are taken to be MIDI drum numbers already.
+function drumNoteFor(w, x) {
+  if (w < 60) return w;
+  if (w <= 65) return x ? 44 : 36;          // bottom space and below: bass drum (x: hi-hat with the foot)
+  if (w <= 70) return 43;                   // floor tom
+  if (w <= 73) return x ? 37 : 38;          // third space: snare (x: side stick)
+  if (w <= 75) return 47;                   // mid tom
+  if (w <= 77) return x ? 51 : 50;          // top space and line: high tom (x: ride)
+  if (w <= 80) return 42;                   // above the staff: hi-hat
+  return 49;                                // ledger line and up: crash
+}
+
 class ScoreDoc {
   constructor(host) { this.host = host; this.osmd = null; this.swing = false; this.zoom = 1; }
 
@@ -95,7 +109,7 @@ class ScoreDoc {
     this.host.innerHTML = '';
     this.osmd = new opensheetmusicdisplay.OpenSheetMusicDisplay(this.host, {
       autoResize: false, backend: 'svg', drawTitle: true, drawSubtitle: false, drawComposer: true, drawCredits: false,
-      drawPartNames: true, drawPartAbbreviations: false, drawMeasureNumbers: true, autoBeam: !/<beam[\s>]/.test(xml), followCursor: false,
+      drawPartNames: true, drawPartAbbreviations: false, drawMeasureNumbers: true, drawMeasureNumbersOnlyAtSystemStart: true, autoBeam: !/<beam[\s>]/.test(xml), followCursor: false,
       drawingParameters: 'default', pageFormat: 'Endless',
     });
     // keep staff spacing on the plain canvas path: the WebGL path mis-measures some systems
@@ -103,11 +117,32 @@ class ScoreDoc {
     R.AlwaysSetPreferredSkyBottomLineBackendAutomatically = false; R.PreferredSkyBottomLineBatchCalculatorBackend = 0; R.SkyBottomLineWebGLMinMeasures = Infinity;
     await this.osmd.load(xml);
     const sheet = this.osmd.Sheet;
+    // The library refuses to fold rests into a multi-bar rest when any part, even a hidden one, has a dynamic or
+    // text in that bar. Only what is printed in the part on screen should count.
+    if (sheet.SourceMeasures.length) {
+      const proto = Object.getPrototypeOf(sheet.SourceMeasures[0]);
+      if (!proto.fcPatched) {
+        proto.fcPatched = true;
+        proto.canBeReducedToMultiRest = function () {
+          if (this.firstRepetitionInstructions.length > 0 || this.lastRepetitionInstructions.length > 0) return false;
+          for (const c of this.verticalSourceStaffEntryContainers) if (c) for (const se of c.StaffEntries) if (se && se.ParentStaff.ParentInstrument.Visible) {
+            if (se.ChordContainers.length > 0 || se.ParentStaff.hasLyrics) return false;
+            for (const ve of se.VoiceEntries) for (const n of ve.Notes) if (!n.isRest()) return false;
+          }
+          if (this.hasMoodExpressions) return false;
+          const st = this.fcStaves || [];
+          for (let i = 0; i < this.staffLinkedExpressions.length; i++) { const ex = this.staffLinkedExpressions[i]; if (ex && ex.length > 0 && (!st[i] || st[i].ParentInstrument.Visible)) return false; }
+          for (const t of this.lastInstructionsStaffEntries) for (let e = 0, n = t ? t.Instructions.length : 0; e < n; ++e) if (t.Instructions[e] instanceof opensheetmusicdisplay.ClefInstruction) return false;
+          return !this.Duration || !this.ActiveTimeSignature || this.Duration.RealValue === this.ActiveTimeSignature.RealValue;
+        };
+      }
+      sheet.SourceMeasures.forEach(sm => { sm.fcStaves = sheet.Staves; });
+    }
     this.parts = sheet.Instruments.map((ins, i) => {
       const m = this.meta.parts[ins.IdString] || {};
       const inst = instrumentFor(ins.Name);
       return {
-        index: i, name: (ins.Name || 'Part ' + (i + 1)).trim(), transpose: m.transpose || 0, perc: !!m.perc, fifths: m.fifths || 0,
+        index: i, name: (ins.Name || 'Part ' + (i + 1)).trim(), transpose: m.transpose || 0, perc: !!m.perc, fifths: m.fifths || 0, breaks: m.breaks || new Set(),
         timbre: m.perc ? 'perc' : inst.key !== 'other' ? inst.timbre : timbreForProgram(m.program), instKey: m.perc ? 'drums' : inst.key,
       };
     });
@@ -121,7 +156,7 @@ class ScoreDoc {
   }
 
   readSteps() {
-    const sheet = this.osmd.Sheet, insts = sheet.Instruments;
+    const sheet = this.osmd.Sheet, insts = sheet.Instruments, NH = opensheetmusicdisplay.NoteHeadShape;
     const it = sheet.MusicPartManager.getIterator(); it.SkipInvisibleNotes = false;
     this.steps = this.measures.map(() => []);
     let guard = 0;
@@ -135,13 +170,16 @@ class ScoreDoc {
           const part = this.parts[pi]; if (!part) continue;
           for (const n of ve.Notes) {
             if (n.isRest() || !n.Pitch) continue;
+            // slashes and rhythm diamonds tell a player to comp or solo over the changes: nothing to play back or to mark
+            const shape = n.Notehead ? n.Notehead.Shape : null;
+            if (shape != null && NH && (shape === NH.SLASH || (shape === NH.DIAMOND && !part.perc))) continue;
             let len = n.Length.RealValue, notes = [n];
             if (n.NoteTie) {
               if (n.NoteTie.StartNote !== n) continue;
               notes = n.NoteTie.Notes.slice(); len = notes.reduce((s, x) => s + x.Length.RealValue, 0);
             }
             const written = n.halfTone + 12;
-            entries.push({ part: pi, written, midi: part.perc ? written : written + part.transpose, len, notes });
+            entries.push({ part: pi, written, midi: part.perc ? drumNoteFor(written, !!NH && (shape === NH.X || shape === NH.CIRCLEX)) : written + part.transpose, len, notes });
           }
         }
         if (entries.length) this.steps[mi].push({ rel: it.currentTimeStamp.RealValue - m.abs, entries });
@@ -217,6 +255,14 @@ class ScoreDoc {
     insts.forEach((ins, i) => { ins.Visible = !visible || visible.has(i); if (ins.Visible) count++; });
     this.zoom = zoom || 1; this.osmd.zoom = this.zoom;
     this.osmd.setOptions({ drawPartNames: count > 1 });
+    // One part on its own is laid out like the printed part: the same bars on each line (when the screen is wide
+    // enough to hold them) and rests gathered into multi-bar rests. The full score flows freely.
+    const sms = this.osmd.Sheet.SourceMeasures, solo = count === 1 ? this.parts.find((p, i) => insts[i].Visible) : null;
+    const wide = this.host.clientWidth / this.zoom >= 700;
+    this.osmd.EngravingRules.NewSystemAtXMLNewSystemAttribute = !!(solo && wide && solo.breaks.size);
+    sms.forEach((sm, i) => { sm.printNewSystemXml = !!(solo && wide && solo.breaks.has(i)); sm.isReducedToMultiRest = false; sm.multipleRestMeasures = 0; sm.multipleRestMeasureNumber = 0; });
+    const key = [...insts.map(i => (i.Visible ? 1 : 0))].join('');
+    if (this.shownKey !== key) { this.shownKey = key; try { this.osmd.updateGraphic(); } catch (e) { console.warn('updateGraphic', e); } }
     this.osmd.render();
     this.computeLayout();
   }
@@ -240,6 +286,14 @@ class ScoreDoc {
         sys: sys.Id, y: (top - 1.5) * unit, h: (bottom - top + 3) * unit, x0: x0 * unit, x1: (x0 + w) * unit,
         pts: [...pts.entries()].sort((a, b) => a[0] - b[0]).map(([rel, x]) => [rel, x * unit]),
       });
+    }
+    // bars folded into one multi-bar rest share its box: each takes an equal slice, so the playhead crosses it steadily
+    const sms = this.osmd.Sheet.SourceMeasures;
+    for (let mi = 0; mi < layout.length; mi++) {
+      const n = sms[mi] && sms[mi].isReducedToMultiRest ? sms[mi].multipleRestMeasures : 0, base = layout[mi];
+      if (!(n > 1) || !base) continue;
+      for (let j = 0; j < n && mi + j < layout.length; j++) layout[mi + j] = Object.assign({}, base, { x0: base.x0 + ((base.x1 - base.x0) * j) / n, x1: base.x0 + ((base.x1 - base.x0) * (j + 1)) / n, pts: [] });
+      mi += n - 1;
     }
     this.layout = layout;
     const anchors = [];
@@ -348,7 +402,7 @@ class Transport {
       const toAudio = t => seg.audioT0 + (t - seg.scoreT0) / seg.rate;
       while (seg.ev < ev.length && ev[seg.ev].t < seg.scoreEnd - 1e-6 && toAudio(ev[seg.ev].t) < horizon) {
         const e = ev[seg.ev++];
-        Sound.note(e.part, parts[e.part].timbre, e.midi, Math.max(toAudio(e.t), ctx.currentTime), Math.min(e.dur, seg.scoreEnd - e.t) / seg.rate, 0.8);
+        Sound.note(e.part, parts[e.part].timbre, e.midi, Math.max(toAudio(e.t), ctx.currentTime), Math.min(e.dur, seg.scoreEnd - e.t) / seg.rate, 0.8, parts[e.part].instKey);
       }
       while (seg.bt < bt.length && bt[seg.bt].t < seg.scoreEnd - 1e-6 && toAudio(bt[seg.bt].t) < horizon) {
         const b = bt[seg.bt++];
