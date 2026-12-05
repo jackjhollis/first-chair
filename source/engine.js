@@ -7,7 +7,7 @@ function parseXmlMeta(xml) {
   if (doc.documentElement.nodeName === 'score-timewise') throw new Error('This MusicXML file is "timewise". Export it again as a standard (partwise) MusicXML file.');
   if (doc.documentElement.nodeName !== 'score-partwise') throw new Error('This XML file is not MusicXML.');
   const txt = (root, sel) => { const e = root.querySelector(sel); return e ? e.textContent.trim() : ''; };
-  const meta = { title: txt(doc, 'work > work-title') || txt(doc, 'movement-title'), composer: txt(doc, 'identification > creator[type="composer"]'), parts: {}, partNames: [], repeats: [] };
+  const meta = { title: txt(doc, 'work > work-title') || txt(doc, 'movement-title'), composer: txt(doc, 'identification > creator[type="composer"]'), parts: {}, partNames: [], repeats: [], qpm: [] };
   doc.querySelectorAll('part-list > score-part').forEach(sp => {
     const id = sp.getAttribute('id');
     meta.parts[id] = { name: txt(sp, 'part-name'), program: +txt(sp, 'midi-instrument > midi-program') || 0, channel: +txt(sp, 'midi-instrument > midi-channel') || 0 };
@@ -21,6 +21,15 @@ function parseXmlMeta(xml) {
     m.perc = m.channel === 10 || txt(p, 'clef > sign') === 'percussion' || (!!p.querySelector('unpitched') && !p.querySelector('pitch'));
     const k = p.querySelector('attributes > key > fifths'); m.fifths = k ? +k.textContent : 0;
     // where each printed line began in the original part
+    // Tempo, bar by bar, in quarter notes a minute. A mark such as "half note = 102" means 204 quarter notes: the chart's own
+    // sound tempo says so, and where there is none the note value in the mark does.
+    [...p.children].filter(e => e.nodeName === 'measure').forEach((me, i) => {
+      if (meta.qpm[i]) return;
+      const snd = [...me.querySelectorAll('sound')].find(x => +x.getAttribute('tempo') > 0);
+      if (snd) { meta.qpm[i] = +snd.getAttribute('tempo'); return; }
+      const met = me.querySelector('direction-type > metronome'), pm = met && +txt(met, 'per-minute');
+      if (pm > 0) { const u = txt(met, 'beat-unit'), f = { whole: 4, half: 2, quarter: 1, eighth: 0.5, '16th': 0.25 }[u] || 1; meta.qpm[i] = pm * f * (met.querySelector('beat-unit-dot') ? 1.5 : 1); }
+    });
     m.breaks = new Set(); [...p.children].filter(e => e.nodeName === 'measure').forEach((me, i) => { const pr = me.querySelector(':scope > print'); if (pr && (pr.getAttribute('new-system') === 'yes' || pr.getAttribute('new-page') === 'yes')) m.breaks.add(i); });
   });
   // repeat structure, read from the first part
@@ -153,9 +162,10 @@ class ScoreDoc {
         timbre: m.perc ? 'perc' : inst.key !== 'other' ? inst.timbre : timbreForProgram(m.program), instKey: m.perc ? 'drums' : inst.key,
       };
     });
+    let qpmNow = null;
     this.measures = sheet.SourceMeasures.map((m, i) => {
-      const ts = m.ActiveTimeSignature;
-      return { mi: i, number: m.MeasureNumber, abs: m.AbsoluteTimestamp.RealValue, dur: m.Duration.RealValue, bpm: m.TempoInBPM > 0 ? m.TempoInBPM : 120, beats: ts ? ts.Numerator : 4, beatType: ts ? ts.Denominator : 4 };
+      const ts = m.ActiveTimeSignature, q = this.meta && this.meta.qpm; if (q && q[i]) qpmNow = q[i];
+      return { mi: i, number: m.MeasureNumber, abs: m.AbsoluteTimestamp.RealValue, dur: m.Duration.RealValue, bpm: qpmNow || (m.TempoInBPM > 0 ? m.TempoInBPM : 120), beats: ts ? ts.Numerator : 4, beatType: ts ? ts.Denominator : 4 };
     });
     this.readSteps();
     this.order = unrollMeasures(this.meta.repeats, this.measures.length);
@@ -266,11 +276,18 @@ class ScoreDoc {
     // enough to hold them) and rests gathered into multi-bar rests. The full score flows freely.
     const sms = this.osmd.Sheet.SourceMeasures, solo = count === 1 ? this.parts.find((p, i) => insts[i].Visible) : null;
     const wide = this.host.clientWidth / this.zoom >= 700;
-    this.osmd.EngravingRules.NewSystemAtXMLNewSystemAttribute = !!(solo && wide && solo.breaks.size);
-    sms.forEach((sm, i) => { sm.printNewSystemXml = !!(solo && wide && solo.breaks.has(i)); sm.isReducedToMultiRest = false; sm.multipleRestMeasures = 0; sm.multipleRestMeasureNumber = 0; });
+    const lines = on => { this.osmd.EngravingRules.NewSystemAtXMLNewSystemAttribute = on; sms.forEach((sm, i) => { sm.printNewSystemXml = on && solo.breaks.has(i); sm.isReducedToMultiRest = false; sm.multipleRestMeasures = 0; sm.multipleRestMeasureNumber = 0; }); };
+    const printed = !!(solo && wide && solo.breaks.size);
+    lines(printed);
     const key = [...insts.map(i => (i.Visible ? 1 : 0))].join('');
     if (this.shownKey !== key) { this.shownKey = key; try { this.osmd.updateGraphic(); } catch (e) { console.warn('updateGraphic', e); } }
     this.osmd.render();
+    // If a printed line holds more bars than fit across the screen, the leftover bar would sit alone on a line of its own before the
+    // next printed line starts. Then the chart is too dense for this width: let it flow freely instead.
+    if (printed) {
+      const n = this.osmd.GraphicSheet.MusicPages.reduce((a, pg) => a + pg.MusicSystems.length, 0);
+      if (n > solo.breaks.size + 1) { lines(false); this.osmd.render(); }
+    }
     this.computeLayout();
   }
 

@@ -384,6 +384,9 @@ PS.layoutPage = function (ex, pageNo) {
       else if (r && r.d < 0.36 && /headHalf|headX|headWhole/.test(r.c) && wS > 0.95 && wS < 1.9 && hS > 0.95 && hS < 1.9 && ((ex.outlines.get(g.fk) || {}).subs || []).length >= 4) place(s, 'headXCircle', g.bb, { size: r.size, d: r.d, oy: g.oy, ox: g.ox });
       // a percussion clef: two upright bars, centred on the staff at the start of the line
       else if (hS > 2.4 && hS < 4.6 && wS > 0.5 && wS < 1.8 && Math.abs(g.bb.cy - mid) < 0.7 * s.sp && g.bb.cx < s.x0 + 6 * s.sp) place(s, 'percClef', g.bb, { size: 1, d: 0.19, oy: g.oy, ox: g.ox });
+      // a four-bar repeat sign (a row of slashes with a dot each end) has no shape of its own here: wide, staff-height, across the middle
+      // of the staff. It only counts with a number over it, which the score builder checks.
+      else if ((!r || r.d >= 0.2) && wS > 3.2 && wS < 5.6 && hS > 1.6 && hS < 3 && Math.abs(g.bb.cy - mid) < 0.9 * s.sp) place(s, 'repeat2', g.bb, { size: 1, d: 0.3, needsNumber: true });
       else if (g.bb.cy > s.top - s.sp && g.bb.cy < s.bot + s.sp && g.bb.h > 0.3 * s.sp) s.unknown++;
     } else if (r && r.d < 0.16 && (r.c === 'segno' || r.c === 'coda') && g.bb.h > 1.8 * s.sp && g.bb.cy < s.top + s.sp
       // and it is not part of a chord symbol: a look-alike there (the half-diminished circle, say) has the chord's letter, an accidental
@@ -503,11 +506,15 @@ PS.layoutPage = function (ex, pageNo) {
   }
   const systems = [];
   staves.forEach((s, i) => { const r = find(i); let sys = systems.find(q => q.root === r); if (!sys) { sys = { root: r, staves: [], page: pageNo }; systems.push(sys); } sys.staves.push(s); s.sys = sys; });
+  // "Thick" is thick for this page: hand-drawn fonts draw every bar line heavier than the standard, so a heavy line has to be
+  // clearly heavier than the usual bar line as well as heavy in itself.
+  const barW = bars.map(b => b.w).sort((p, q) => p - q), usualBar = barW.length ? barW[Math.floor((barW.length - 1) / 2)] : 0;
+  const heavy = (l, sp) => l.w > 0.3 * sp && l.w > 1.5 * usualBar;
   for (const sys of systems) {
     const s0 = sys.staves[0], sp = s0.sp, idx = new Set(sys.staves.map(s => s.i));
     const xs = bars.filter(b => idx.has(b.a)).sort((p, q) => p.x - q.x), groups = [];
-    for (const b of xs) { const g = groups[groups.length - 1]; if (g && b.x - g.x1 < (b.w > 0.3 * sp || g.lines.some(l => l.w > 0.3 * sp) ? 1.9 : 1.3) * sp) { g.x1 = b.x; if (!g.lines.some(l => Math.abs(l.x - b.x) < 0.05)) g.lines.push(b); } else groups.push({ x0: b.x, x1: b.x, lines: [b] }); }
-    for (const g of groups) { g.thick = g.lines.filter(l => l.w > 0.3 * sp).length; g.thin = g.lines.length - g.thick; g.x = (g.x0 + g.x1) / 2; const tk = g.lines.find(l => l.w > 0.3 * sp); g.thickFirst = tk ? tk.x <= g.x : false; }
+    for (const b of xs) { const g = groups[groups.length - 1]; if (g && b.x - g.x1 < (heavy(b, sp) || g.lines.some(l => heavy(l, sp)) ? 1.9 : 1.3) * sp) { g.x1 = b.x; if (!g.lines.some(l => Math.abs(l.x - b.x) < 0.05)) g.lines.push(b); } else groups.push({ x0: b.x, x1: b.x, lines: [b] }); }
+    for (const g of groups) { g.thick = g.lines.filter(l => heavy(l, sp)).length; g.thin = g.lines.length - g.thick; g.x = (g.x0 + g.x1) / 2; const tk = g.lines.find(l => heavy(l, sp)); g.thickFirst = tk ? tk.x <= g.x : false; }
     sys.bars = groups; sys.x0 = Math.min(...sys.staves.map(s => s.x0)); sys.x1 = Math.max(...sys.staves.map(s => s.x1));
   }
 
@@ -543,11 +550,31 @@ PS.layoutPage = function (ex, pageNo) {
   }
   const pool = { stems: [], beams: [], flags: [], dots: [], accs: [], curves: [] };
   for (const s of staves) { for (const k of Object.keys(pool)) { for (const it of s[k]) { it.home = s; pool[k].push(it); } } s.pool = pool; }
-  const words = PS.joinText(ex.texts);
+  // The note in a tempo mark ("half note = 102") is often a symbol with no letter behind it. Put a letter in its place so the mark can be
+  // read: h for an open notehead (half note), q for a filled one.
+  const texts = ex.texts.slice();
+  const NOTE_SIGN = { '\uECA3': 'h', '\uECA4': 'h', '\uE1D3': 'h', '\uE1D4': 'h', '\uD834\uDD5E': 'h', '\uECA5': 'q', '\uECA6': 'q', '\uE1D5': 'q', '\uE1D6': 'q', '\uD834\uDD5F': 'q', '\u2669': 'q', '\uECA7': 'e', '\uECA8': 'e', '\uE1D7': 'e', '\uE1D8': 'e', '\uD834\uDD60': 'e', '\u266A': 'e' };
+  for (const t of ex.texts) {
+    if (t.str !== '=') continue;
+    const near = q => { const x2 = q.x2 != null ? q.x2 : q.x; return x2 > t.x - 1.3 * t.size && x2 < t.x + 0.2 * t.size; };
+    const sign = ex.texts.find(q => NOTE_SIGN[q.str] && Math.abs(q.y - t.y) < 0.5 * t.size && near(q));
+    if (sign) { texts.push({ str: NOTE_SIGN[sign.str], x: sign.x, x2: sign.x2 != null ? sign.x2 : sign.x + 0.4 * t.size, y: t.y, size: t.size, font: t.font, noteSign: true }); continue; }
+    const g = ex.glyphs.filter(q => !(q.uni || '').trim() && q.bb.x0 + q.bb.w > t.x - 1.3 * t.size && q.bb.x0 + q.bb.w < t.x + 0.15 * t.size && q.bb.y0 < t.y && q.bb.y0 + q.bb.h > t.y - 1.3 * t.size && q.bb.h > 0.5 * t.size && q.bb.h > 1.5 * q.bb.w).sort((p, q) => q.bb.x0 - p.bb.x0)[0];
+    if (!g) continue; const o = ex.outlines.get(g.fk);
+    texts.push({ str: o && o.subs && o.subs.length >= 2 ? 'h' : 'q', x: g.bb.x0, x2: g.bb.x0 + g.bb.w, y: t.y, size: t.size, font: t.font, noteSign: true });
+  }
+  const words = PS.joinText(texts);
+  // a letter or two with a box drawn round it is a rehearsal mark
+  for (const w of words) if (/^[A-Z]{1,2}\d?$/.test(w.str)) {
+    const span = l => l.x0 < w.x + 0.4 * w.size && l.x1 > w.x2 - 0.4 * w.size && l.x1 - l.x0 < (w.x2 - w.x) + 2.2 * w.size;
+    w.boxed = H.some(l => span(l) && l.y < w.y - 0.45 * w.size && l.y > w.y - 1.7 * w.size) && H.some(l => span(l) && l.y > w.y - 0.1 * w.size && l.y < w.y + 0.8 * w.size);
+    if (!w.boxed) w.boxed = ex.shapes.some(sh => !sh.curve && sh.subs && sh.subs.length === 1 && sh.subs[0].length >= 4 && sh.subs[0].length <= 5 && sh.bb.x0 < w.x + 0.1 * w.size && sh.bb.x0 + sh.bb.w > w.x2 - 0.1 * w.size && sh.bb.y0 < w.y - 0.5 * w.size && sh.bb.y0 + sh.bb.h > w.y - 0.05 * w.size && sh.bb.w < (w.x2 - w.x) + 2.2 * w.size && sh.bb.h < 2.6 * w.size && sh.bb.h > 0.8 * w.size);
+  }
   // hairpins: two thin slanted lines that meet at one end and stand apart at the other
   const wedges = [];
   { const sp0 = staves[0].sp, used = new Set();
-    const cand = D.filter(d => Math.abs(d.x2 - d.x1) > 2.5 * sp0 && Math.abs(d.y2 - d.y1) < 0.22 * Math.abs(d.x2 - d.x1) && (d.w || 0) < 0.4 * sp0).map(d => (d.x1 <= d.x2 ? { xa: d.x1, ya: d.y1, xb: d.x2, yb: d.y2 } : { xa: d.x2, ya: d.y2, xb: d.x1, yb: d.y1 }));
+    // (a long hairpin opens so gently that each arm passes for a level line, so look at every line, not only the slanted ones)
+    const cand = ex.segs.filter(d => Math.abs(d.x2 - d.x1) > 2.5 * sp0 && Math.abs(d.y2 - d.y1) > 0.12 * sp0 && Math.abs(d.y2 - d.y1) < 0.22 * Math.abs(d.x2 - d.x1) && (d.w || 0) < 0.4 * sp0).map(d => (d.x1 <= d.x2 ? { xa: d.x1, ya: d.y1, xb: d.x2, yb: d.y2 } : { xa: d.x2, ya: d.y2, xb: d.x1, yb: d.y1 }));
     cand.forEach((p, i) => { if (used.has(i)) return; for (let j = i + 1; j < cand.length; j++) { if (used.has(j)) continue; const q = cand[j];
       const meetL = Math.hypot(p.xa - q.xa, p.ya - q.ya) < 0.35 * sp0, meetR = Math.hypot(p.xb - q.xb, p.yb - q.yb) < 0.35 * sp0, gapL = Math.abs(p.ya - q.ya), gapR = Math.abs(p.yb - q.yb);
       if (meetL && !meetR && Math.abs(p.xb - q.xb) < sp0 && gapR > 0.5 * sp0 && gapR < 4 * sp0) { wedges.push({ x0: p.xa, x1: Math.max(p.xb, q.xb), y: p.ya, cresc: true }); used.add(i); used.add(j); break; }
@@ -558,7 +585,9 @@ PS.layoutPage = function (ex, pageNo) {
 
 /* single characters -> lines of text */
 PS.joinText = function (texts) {
-  const byY = texts.filter(t => t.str && t.size > 2).sort((a, b) => a.y - b.y), runs = [], out = [];
+  // bold titles are sometimes made by drawing each letter twice, a hair apart: keep one
+  const once = []; for (const t of texts) { if (!t.str || !(t.size > 2)) continue; if (!once.some(o => o.str === t.str && o.font === t.font && Math.abs(o.y - t.y) < 0.12 * t.size && Math.abs(o.x - t.x) < 0.12 * t.size)) once.push(t); }
+  const byY = once.sort((a, b) => a.y - b.y), runs = [], out = [];
   for (let i = 0; i < byY.length;) { let j = i; while (j < byY.length && byY[j].y - byY[i].y < 0.7) j++; runs.push(...byY.slice(i, j).sort((a, b) => a.x - b.x)); i = j; }
   for (const t of runs) {
     const last = out[out.length - 1];
@@ -592,7 +621,9 @@ PS.readPage = function (pg) {
   for (const h of heads) {
     const sp = h.s.sp; let best = null, bd = Infinity;
     for (const v of stems) {
-      if (h.cy < v.y0 - 0.6 * sp || h.cy > v.y1 + 0.6 * sp) continue;
+      // a stem starts at the edge of its notehead, and a tall cross head (cymbals in hand-drawn fonts) has its edge well away from its middle
+      const reachY = Math.max(0.6 * sp, h.h / 2 + 0.2 * sp);
+      if (h.cy < v.y0 - reachY || h.cy > v.y1 + reachY) continue;
       const d = Math.min(Math.abs(v.x - h.x0), Math.abs(v.x - h.x1));
       const tol = /Slash/.test(h.c) ? 0.5 * sp : 0.3 * sp;
       if (d < tol && d < bd && v.y1 - v.y0 > 1.4 * (h.small ? 0.6 : 1) * sp) { bd = d; best = v; }
@@ -663,7 +694,9 @@ PS.readPage = function (pg) {
       if (!h.rest && Math.abs(d.cx - h.cx) < 0.45 * sp && dy > 0.85 * sp && dy < 5.5 * sp && dy < sd) { sd = dy; stac = h; }
     }
     // a dot right beside a note is its own; one that is only loosely to the right but centred over another note is that note's staccato
-    if (best && (!stac || bd < 0.75 * best.s.sp)) best.dotXs.push(d.cx);
+    // (a dot level with a notehead and close on its right is that note's dot when the note it is centred over is too far off for a staccato:
+    // another voice's note that happens to sit under it)
+    if (best && (!stac || bd < 0.75 * best.s.sp || (!best.rest && Math.abs(d.cy - best.cy) < 0.3 * best.s.sp && d.cx - best.x1 < 1.6 * best.s.sp && sd > 1.7 * best.s.sp))) best.dotXs.push(d.cx);
     else if (stac) { stac.stac = true; d.stac = true; }
   }
   /* accidentals: belong to the nearest notehead to their right on the same line or space */
@@ -789,6 +822,33 @@ PS.solveBar = function (evs, T, digits, sp, opts) {
   if (main.length === 1 && main[0].rest && main[0].c === 'restWhole') { main[0].t = T; main[0].full = true; return { voices: [main], flag: null }; }
   if (!main.length) return { voices: [[]], flag: null, empty: true };
   let total = sum(main);
+  // Two voices on one staff (stems up against stems down, as in a drum part): each voice is counted on its own, so a triplet in one
+  // is not mixed up with the notes of the other. A note with no stem (a whole note) joins the side that has no stems of its own.
+  if (!opts.inner && total > T) {
+    const stemmed = main.filter(e => !e.rest && e.up != null), ups = stemmed.filter(e => e.up), downs = stemmed.filter(e => !e.up), loose = main.filter(e => !e.rest && e.up == null);
+    if ((ups.length && downs.length) || (loose.length && stemmed.length)) {
+      const byX = (a, b) => a.x - b.x, long = r => !!(r.flag && r.flag.kind === 'long');
+      const v1 = ups.slice(), v2 = downs.slice();
+      for (const e of loose) { if (!ups.length) v1.push(e); else if (!downs.length) v2.push(e); else (e.heads[0].cy < opts.mid ? v1 : v2).push(e); }
+      for (const e of main) if (e.rest) (e.cy < opts.mid ? v1 : v2).push(e);
+      for (const e of evs) if (e.grace) (e.up === false ? v2 : v1).push(e);
+      const d1 = digits.filter(d => d.cy < opts.mid), d2 = digits.filter(d => d.cy >= opts.mid);
+      const solve = () => [PS.solveBar(v1.sort(byX), T, d1, sp, { mid: opts.mid, inner: true }), PS.solveBar(v2.sort(byX), T, d2, sp, { mid: opts.mid, inner: true })];
+      let [r1, r2] = solve();
+      // a rest that makes its voice too long belongs to the other one
+      for (let guard = 0; guard < 6 && (long(r1) || long(r2)); guard++) {
+        const from = long(r1) ? v1 : v2, to = from === v1 ? v2 : v1, e = from.filter(q => q.rest).sort((a, b) => (from === v1 ? b.cy - a.cy : a.cy - b.cy))[0];
+        if (!e) break; from.splice(from.indexOf(e), 1); to.push(e); [r1, r2] = solve();
+      }
+      if (!long(r1) && !long(r2) && !r1.empty && !r2.empty) {
+        const a = r1.voices[0], b = r2.voices[0], s1 = sum(a), s2 = sum(b);
+        if (s1 === T || s2 === T) { a.forEach(e => { e.voice = 1; }); b.forEach(e => { e.voice = 2; }); return { voices: [a, b], flag: s1 === T && s2 === T ? null : { kind: 'voice', got: Math.min(s1, s2), want: T }, assumed: !!(r1.assumed || r2.assumed) }; }
+      }
+      // not two voices after all: start again as one line
+      for (const e of evs) { e.t = e.ticks; e.tup = null; e.grace = false; e.voice = 1; }
+      if (real.some(e => !e.small)) for (const e of evs) if (e.small && !e.rest && e.ticks <= Q / 2) e.grace = true;
+    }
+  }
   // tuplets marked with a number
   const applied = [];
   if (total !== T && digits.length) {
@@ -853,6 +913,8 @@ PS.solveBar = function (evs, T, digits, sp, opts) {
 /* Text and dynamics around the staves: each item goes to the nearest staff and is typed as
    tempo, rehearsal mark, dynamic or plain words. */
 PS.JAZZ_BOXED = 'ÿŸ⁄€‹›ﬁﬂ‡·‚„‰ÂÊÁËÈÍÎÏÌÓÔÒ'; // JazzText's boxed letters A to Z
+PS.DYN_LETTER = { dynS: 's', dynZ: 'z', dynR: 'r', dynM: 'm' };
+PS.DYN_OK = new Set(['pppp', 'ppp', 'pp', 'p', 'mp', 'mf', 'f', 'ff', 'fff', 'ffff', 'fp', 'sf', 'sfp', 'sfz', 'sffz', 'fz', 'rf', 'rfz', 'sfpp', 'pf']);
 PS.DYN = { dynP: 'p', dynPP: 'pp', dynPPP: 'ppp', dynMP: 'mp', dynMF: 'mf', dynF: 'f', dynFF: 'ff', dynFFF: 'fff', dynFP: 'fp', dynSF: 'sf', dynSFZ: 'sfz' };
 PS.tempoOf = function (str) {
   const m = /^(.{0,3}?)\s*=?\s*(?:c(?:irc)?a?\.?\s*)?(\d{2,3})$/.exec(str.trim()); if (!m) return null;
@@ -870,6 +932,8 @@ PS.assignWords = function (pg) {
   const top = Math.min(...staves.map(s => s.top));
   words.forEach((w, i) => {
     if (used.has(w)) return;
+    // a boxed letter is a rehearsal mark, and belongs to the staff under it however close the staff above is
+    if (w.boxed) { const sb = staves.filter(q => q.top > w.y - 0.3 * w.size && q.top - w.y < 10 * q.sp && w.x > q.x0 - 3 * q.sp && w.x < q.x1).sort((p, q) => p.top - q.top)[0]; if (sb) { sb.dirs.push({ kind: 'reh', x: w.x, x2: w.x2, text: w.str, above: true }); return; } }
     const hit = nearest(w.x, w.y - w.size * 0.3); if (!hit) return; const s = hit.s, sp = s.sp;
     if (w.y < top - 9 * sp) return;
     let str = w.str;
@@ -886,6 +950,7 @@ PS.assignWords = function (pg) {
     if (t && hit.above) { s.dirs.push(Object.assign({ kind: 'tempo', x: w.x, above: true }, t)); return; }
     const bi = /Jazz ?Text/i.test(w.font || '') && str.length === 1 ? PS.JAZZ_BOXED.indexOf(str === '¤' ? '€' : str) : -1;
     if (bi >= 0 && hit.above) { s.dirs.push({ kind: 'reh', x: w.x, x2: w.x2, text: String.fromCharCode(65 + bi), above: true }); return; }
+    if (w.boxed && hit.above) { s.dirs.push({ kind: 'reh', x: w.x, x2: w.x2, text: str, above: true }); return; }
     if (str.length === 1 && /[^\x00-\x7f]/.test(str)) return; // a lone symbol from a text font: not something to print as words
     if (w.y < top && (w.size >= 17 || w.y < top - 4.6 * sp || w.y < pg.height * 0.1)) return; // title, composer, part name, page header
     // instructions that change the order of play; they act at the end of the bar they are printed over
@@ -909,7 +974,24 @@ PS.assignWords = function (pg) {
   for (const s of staves) for (const mk of s.marks) if ((mk.c === 'segno' || mk.c === 'coda') && !mk.used && mk.cy < s.top + s.sp) { mk.used = true; s.dirs.push({ kind: mk.c, x: mk.x0, x2: mk.x1, above: true }); }
   // hairpins belong to the staff they sit against: one mark where the hairpin opens, one where it ends
   for (const wd of pg.wedges || []) { const hit = nearest((wd.x0 + wd.x1) / 2, wd.y); if (!hit || wd.x0 < hit.s.x0 - hit.s.sp || wd.x1 > hit.s.x1 + 2 * hit.s.sp) continue; hit.s.dirs.push({ kind: 'wedge', x: wd.x0, wedge: wd.cresc ? 'crescendo' : 'diminuendo', above: hit.above }, { kind: 'wedge', x: wd.x1 - 0.5 * hit.s.sp, wedge: 'stop', above: hit.above }); }
-  for (const s of staves) for (const mk of s.marks) if (PS.DYN[mk.c] && !mk.used) { mk.used = true; s.dirs.push({ kind: 'dyn', x: mk.x0, text: PS.DYN[mk.c], above: mk.cy < (s.top + s.bot) / 2 }); }
+  // dynamics: one symbol, or several letters set side by side (s f z)
+  for (const s of staves) {
+    const ds = s.marks.filter(mk => (PS.DYN[mk.c] || PS.DYN_LETTER[mk.c]) && !mk.used).sort((a, b) => a.x0 - b.x0);
+    for (let i = 0; i < ds.length;) {
+      let j = i + 1; while (j < ds.length && ds[j].x0 - ds[j - 1].x1 < 0.7 * s.sp && Math.abs(ds[j].cy - ds[j - 1].cy) < 1.6 * s.sp) j++;
+      const grp = ds.slice(i, j), text = grp.map(mk => PS.DYN[mk.c] || PS.DYN_LETTER[mk.c]).join('');
+      grp.forEach(mk => { mk.used = true; });
+      // two markings set close together ("sfz sfz") come apart again: the longest marking that fits, then the next
+      let k = 0;
+      while (k < grp.length) {
+        let n = Math.min(4, grp.length - k), tok = '';
+        for (; n > 0; n--) { tok = grp.slice(k, k + n).map(mk => PS.DYN[mk.c] || PS.DYN_LETTER[mk.c]).join(''); if (PS.DYN_OK.has(tok)) break; }
+        if (n > 0) s.dirs.push({ kind: 'dyn', x: grp[k].x0, text: tok, above: grp[k].cy < (s.top + s.bot) / 2 });
+        k += Math.max(1, n);
+      }
+      i = j;
+    }
+  }
 };
 
 PS.buildScore = function (pages, opts = {}) {
@@ -943,6 +1025,7 @@ PS.buildScore = function (pages, opts = {}) {
         if ((mk.c !== 'repeat1' && mk.c !== 'repeat2') || mk.cy < s.top - 0.5 * sp || mk.cy > s.bot + 0.5 * sp) continue;
         // the number over it: a small digit, or one drawn in the time-signature numerals
         const dg = (s.digits || []).concat((s.ts || []).filter(t => /^ts\d$/.test(t.c)).map(t => Object.assign(t, { n: +t.c.slice(2) }))).filter(d => Math.abs(d.cx - mk.cx) < 2 * sp && d.cy < s.top - 0.3 * sp && d.cy > s.top - 5 * sp && !d.volta).sort((p, q) => q.cy - p.cy)[0];
+        if (mk.needsNumber && !(dg && (dg.n === 2 || dg.n === 4 || dg.n === 8))) continue;
         const edge = spans.findIndex((q, i) => i < spans.length - 1 && Math.abs(q.x1 - mk.cx) < 1.6 * sp || (i < spans.length - 1 && Math.abs(spans[i + 1].x0 - mk.cx) < 1.6 * sp));
         const set = (q, n) => { (q.rep || (q.rep = {}))[k] = n; if (dg) dg.volta = true; };
         if (edge >= 0) {
@@ -1289,7 +1372,7 @@ PS.meta = function (pages, nParts) {
     if (nParts > 1 && nParts <= 3 && !out.partNames.some(Boolean)) { out.grand = true; out.partNames = out.partNames.map((n, i) => i === 0 ? (header || 'Piano') : (header || 'Piano') + ' (staff ' + (i + 1) + ')'); }
   }
   { const style = (pg.words || []).filter(w => w.y < s0.top && w.y > s0.top - 9 * s0.sp).map(w => w.str).join(' '); out.swing = /swing|shuffle|bounce/i.test(style) && !/str(aight|\.)?\s*(8|eighth)|even\s*(8|eighth)|latin|rock|funk|bossa|samba/i.test(style); out.style = style.replace(/\s+/g, ' ').trim().slice(0, 80); }
-  for (const w of pg.words || []) { const m = /=\s*(?:c(?:irc)?a?\.?\s*)?(\d{2,3})\b/.exec(w.str); if (m && w.y < s0.bot + 6 * s0.sp) { out.tempo = +m[1]; break; } }
+  for (const w of pg.words || []) { const m = /(?:(^|[^a-z])([hqe])(\.?)\s*)?=\s*(?:c(?:irc)?a?\.?\s*)?(\d{2,3})\b/i.exec(w.str); if (m && w.y < s0.bot + 6 * s0.sp) { out.tempo = +m[4]; const u = (m[2] || 'q').toLowerCase(); out.tempoUnit = u === 'h' ? 'half' : u === 'e' ? 'eighth' : 'quarter'; out.tempoDot = !!m[3]; break; } }
   return out;
 };
 
@@ -1340,7 +1423,7 @@ PS.toMusicXML = function (score, meta, opts = {}) {
         x += '</attributes>';
       }
       const dirs = (m.dirs || []).slice();
-      if (mi === 0 && gi === 0 && si === 0 && meta.tempo && !dirs.some(d => d.kind === 'tempo') && !parts.some(q => (q.measures[0].dirs || []).some(d => d.kind === 'tempo'))) x += `<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${meta.tempo}</per-minute></metronome></direction-type><sound tempo="${meta.tempo}"/></direction>`;
+      if (mi === 0 && gi === 0 && si === 0 && meta.tempo && !dirs.some(d => d.kind === 'tempo') && !parts.some(q => (q.measures[0].dirs || []).some(d => d.kind === 'tempo'))) x += `<direction placement="above"><direction-type><metronome><beat-unit>${meta.tempoUnit || 'quarter'}</beat-unit>${meta.tempoDot ? '<beat-unit-dot/>' : ''}<per-minute>${meta.tempo}</per-minute></metronome></direction-type><sound tempo="${Math.round(meta.tempo * (meta.tempoUnit === 'half' ? 2 : meta.tempoUnit === 'eighth' ? 0.5 : 1) * (meta.tempoDot ? 1.5 : 1))}"/></direction>`;
       const dirXml = d => {
         const pl = `<direction placement="${d.above ? 'above' : 'below'}"><direction-type>`;
         if (d.kind === 'tempo') return `${pl}<metronome><beat-unit>${d.unit}</beat-unit>${d.dot ? '<beat-unit-dot/>' : ''}<per-minute>${d.bpm}</per-minute></metronome></direction-type>${staffEl}<sound tempo="${d.qpm}"/></direction>`;
@@ -1350,9 +1433,9 @@ PS.toMusicXML = function (score, meta, opts = {}) {
         if (d.kind === 'jump') return `${pl}<words font-weight="bold">${esc(d.text)}</words></direction-type>${staffEl}<sound ${d.jump === 'dalsegno' ? 'dalsegno="segno"' : d.jump === 'dacapo' ? 'dacapo="yes"' : d.jump === 'tocoda' ? 'tocoda="coda"' : 'fine="yes"'}/></direction>`;
         if (d.kind === 'ending') return '';
         if (d.kind === 'reh') return `${pl}<rehearsal>${esc(d.text)}</rehearsal></direction-type>${staffEl}</direction>`;
-        // Hairpins are read (kind 'wedge') but not written out yet: in a chart with many parts the notation display draws every one
-        // as a stub a few millimetres long, and a stub of a diminuendo looks like an accent. Left out until they can be drawn full length.
-        if (d.kind === 'wedge') return opts.wedges ? `${pl}<wedge type="${d.wedge}" number="${(gi % 16) + 1}"/></direction-type>${staffEl}</direction>` : '';
+        // Hairpins are written out for a chart of one part. With several parts, of which the player sees one, the notation display draws every
+        // hairpin as a stub a few millimetres long (and a stub of a diminuendo looks like an accent), so there they are left out for now.
+        if (d.kind === 'wedge') return opts.wedges || groups.length === 1 ? `${pl}<wedge type="${d.wedge}" number="${(gi % 16) + 1}"/></direction-type>${staffEl}</direction>` : '';
         if (d.kind === 'dyn') return `${pl}<dynamics><${d.text}/></dynamics></direction-type>${staffEl}</direction>`;
         return `${pl}<words>${esc(d.text)}</words></direction-type>${staffEl}</direction>`;
       };
@@ -1493,7 +1576,7 @@ PS.combine = function (items) {
     if (off.length) warnings.push(`The repeat signs, endings or D.S./coda marks read in ${off.length === 1 ? 'one part' : off.length + ' parts'} (${off.map(p => names[parts.indexOf(p)]).slice(0, 6).join(', ')}) did not match the rest of the band, so the version most parts agree on is used for everyone.`);
   }
   const first = items[0], withTempo = items.find(i => i.meta.tempo) || first;
-  const meta = { title: first.meta.title, composer: first.meta.composer, partNames: names, tempo: withTempo.meta.tempo || null, swing: items.some(i => i.meta.swing), style: first.meta.style || '' };
+  const meta = { title: first.meta.title, composer: first.meta.composer, partNames: names, tempo: withTempo.meta.tempo || null, tempoUnit: withTempo.meta.tempoUnit, tempoDot: withTempo.meta.tempoDot, swing: items.some(i => i.meta.swing), style: first.meta.style || '' };
   return { same: majority, counts, adjusted, score: { parts, report: { flags, warnings, notes, bars: mode, pages: 0, tempos: (items.find(i => i.report.tempos && i.report.tempos.length) || first).report.tempos || [] } }, meta };
 };
 
