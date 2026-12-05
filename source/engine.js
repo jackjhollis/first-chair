@@ -20,6 +20,15 @@ function parseXmlMeta(xml) {
     m.transpose = tr ? (+txt(tr, 'chromatic') || 0) + 12 * (+txt(tr, 'octave-change') || 0) : 0;
     m.perc = m.channel === 10 || txt(p, 'clef > sign') === 'percussion' || (!!p.querySelector('unpitched') && !p.querySelector('pitch'));
     const k = p.querySelector('attributes > key > fifths'); m.fifths = k ? +k.textContent : 0;
+    // Bars printed as a repeat sign. For each such bar: how many bars the sign covers, and the first bar of that sign.
+    { const reps = new Map(), cur = new Map(); // staff number (0 = every staff of the part) -> the sign now running
+      [...p.children].filter(e => e.nodeName === 'measure').forEach((me, i) => {
+        const marks = [...me.querySelectorAll(':scope > attributes > measure-style > measure-repeat')];
+        for (const mr of marks) if (mr.getAttribute('type') === 'stop') cur.delete(+mr.parentElement.getAttribute('number') || 0);
+        for (const mr of marks) if (mr.getAttribute('type') === 'start') { const n = Math.max(1, Math.min(8, parseInt(mr.textContent, 10) || 1)); cur.set(+mr.parentElement.getAttribute('number') || 0, { n, start: i }); }
+        if (cur.size) { const o = {}; for (const [st, c] of cur) { const k = i - c.start; o[st] = { n: c.n, first: c.start + Math.floor(k / c.n) * c.n }; } reps.set(i, o); }
+      });
+      m.reps = reps; }
     // where each printed line began in the original part
     // Tempo, bar by bar, in quarter notes a minute. A mark such as "half note = 102" means 204 quarter notes: the chart's own
     // sound tempo says so, and where there is none the note value in the mark does.
@@ -119,7 +128,7 @@ function drumNoteFor(w, x, circle) {
 }
 
 class ScoreDoc {
-  constructor(host) { this.host = host; this.osmd = null; this.swing = false; this.swingAt = []; this.swingMap = null; this.zoom = 1; }
+  constructor(host) { this.host = host; this.osmd = null; this.swing = false; this.swingAt = []; this.swingMap = null; this.zoom = 1; this.repeatSigns = true; this.uncovered = new Set(); }
   /* Swing: on or off at the start, then any changes by bar number ([bar, 1 for swung or 0 for straight]). */
   setSwing(base, changes) {
     this.swing = !!base; this.swingAt = Array.isArray(changes) ? changes.slice() : []; this.swingMap = null;
@@ -169,7 +178,7 @@ class ScoreDoc {
       const m = this.meta.parts[ins.IdString] || {};
       const inst = instrumentFor(ins.Name);
       return {
-        index: i, name: (ins.Name || 'Part ' + (i + 1)).trim(), transpose: m.transpose || 0, perc: !!m.perc, fifths: m.fifths || 0, breaks: m.breaks || new Set(),
+        index: i, name: (ins.Name || 'Part ' + (i + 1)).trim(), transpose: m.transpose || 0, perc: !!m.perc, fifths: m.fifths || 0, breaks: m.breaks || new Set(), reps: m.reps || new Map(),
         timbre: m.perc ? 'perc' : inst.key !== 'other' ? inst.timbre : timbreForProgram(m.program), instKey: m.perc ? 'drums' : inst.key,
       };
     });
@@ -327,6 +336,61 @@ class ScoreDoc {
     }
     this.computeLayout();
     this.drawGhosts();
+    this.drawRepeats();
+  }
+
+  /* Bars the chart prints as a repeat sign are shown as the sign, as on the page, with the written-out notes underneath still played
+     and marked. A bar in `uncovered` (the player slipped there) shows its notes instead, along with the rest of its sign. */
+  repeatOf(pi, staffNo, mi) { const o = this.parts[pi] && this.parts[pi].reps.get(mi); return o ? (o[staffNo] || o[0] || null) : null; }
+  hasRepeatSigns() { return this.parts.some(p => p.reps.size > 0); }
+  uncover(list) { // bar indexes to show in full: each brings the whole of its sign with it
+    for (const mi of list) for (const p of this.parts) { const o = p.reps.get(mi); if (!o) continue; for (const k in o) for (let j = 0; j < o[k].n; j++) this.uncovered.add(o[k].first + j); }
+  }
+  drawRepeats() {
+    const svg = this.host.querySelector('svg'); if (!svg) return;
+    svg.querySelectorAll('.fc-repeat').forEach(el => el.remove());
+    if (!this.repeatSigns || !this.hasRepeatSigns()) return;
+    const NS = 'http://www.w3.org/2000/svg', ml = this.osmd.GraphicSheet.MeasureList, insts = this.osmd.Sheet.Instruments;
+    // one staff space in the picture's own units (the picture may be scaled to the zoom)
+    const vb = svg.viewBox && svg.viewBox.baseVal, wide = svg.getBoundingClientRect().width, u = 10 * this.zoom * (vb && vb.width && wide ? vb.width / wide : 1);
+    let paper = '#fff'; for (let el = this.host; el; el = el.parentElement) { const c = getComputedStyle(el).backgroundColor; if (c && c !== 'transparent' && !/rgba\(0, 0, 0, 0\)/.test(c)) { paper = c; break; } }
+    const g = document.createElementNS(NS, 'g'); g.setAttribute('class', 'fc-repeat'); g.setAttribute('pointer-events', 'none');
+    const add = (name, attrs) => { const el = document.createElementNS(NS, name); for (const k in attrs) el.setAttribute(k, attrs[k]); g.appendChild(el); return el; };
+    const boxes = new Map(); // "part:staff:bar" -> where that bar sits
+    for (let mi = 0; mi < this.measures.length; mi++) {
+      if (this.uncovered.has(mi)) continue;
+      for (const gm of ml[mi] || []) {
+        if (!gm || !gm.ParentStaff || !gm.ParentStaff.ParentInstrument.Visible || !gm.ParentMusicSystem || !(gm.PositionAndShape.Size.width > 0)) continue;
+        const ins = gm.ParentStaff.ParentInstrument, pi = insts.indexOf(ins), staffNo = ins.Staves.indexOf(gm.ParentStaff) + 1, rep = this.repeatOf(pi, staffNo, mi); if (!rep) continue;
+        const line = gm.ParentStaffLine, sys = gm.ParentMusicSystem; if (!line) continue;
+        const top = (sys.PositionAndShape.AbsolutePosition.y + line.PositionAndShape.RelativePosition.y) * u;
+        // from just left of the bar's first note (so a clef at the start of a line stays) to just short of its closing bar line
+        const gx = gm.PositionAndShape.AbsolutePosition.x, firstNote = Math.min(...(gm.staffEntries || []).map(se => se.PositionAndShape.AbsolutePosition.x + Math.min(0, se.PositionAndShape.BorderLeft || 0)).filter(v => v > 0));
+        const x0 = Math.max(gx * u + 0.15 * u, (isFinite(firstNote) ? Math.min(firstNote - 0.6, gx + (gm.beginInstructionsWidth || 0)) : gx + (gm.beginInstructionsWidth || 0)) * u), x1 = (gx + gm.PositionAndShape.Size.width - (gm.endInstructionsWidth || 0)) * u - 0.15 * u;
+        if (!(x1 > x0)) continue;
+        add('rect', { x: x0, y: top - 4.6 * u, width: x1 - x0, height: 13.2 * u, fill: paper });
+        for (let k = 0; k < 5; k++) add('path', { d: `M ${x0 - 0.3 * u} ${top + k * u} H ${x1 + 0.3 * u}`, stroke: '#000', 'stroke-width': Math.max(0.8, 0.1 * u), fill: 'none' });
+        boxes.set(pi + ':' + staffNo + ':' + mi, { x0, x1, top, sys: sys.Id, rep, mi });
+      }
+    }
+    // the signs: one slash and two dots for one or two bars, two slashes for four; over a bar line, with its number, when it covers more than one bar
+    const sign = (cx, top, n) => {
+      const cy = top + 2 * u, slashes = n >= 4 ? 2 : 1, gap = 0.75 * u, w = 1.05 * u, t = 0.55 * u, span = (slashes - 1) * gap;
+      for (let k = 0; k < slashes; k++) { const x = cx - span / 2 + k * gap; add('path', { d: `M ${x - w / 2 - t / 2} ${cy + u} L ${x - w / 2 + t / 2} ${cy + u} L ${x + w / 2 + t / 2} ${cy - u} L ${x + w / 2 - t / 2} ${cy - u} Z`, fill: '#000' }); }
+      add('circle', { cx: cx - span / 2 - 0.85 * u, cy: cy - 0.5 * u, r: 0.24 * u, fill: '#000' }); add('circle', { cx: cx + span / 2 + 0.85 * u, cy: cy + 0.5 * u, r: 0.24 * u, fill: '#000' });
+      if (n > 1) { const tx = add('text', { x: cx, y: top - 0.9 * u, 'text-anchor': 'middle', 'font-size': 1.9 * u, 'font-weight': '700', 'font-family': 'Georgia, "Times New Roman", serif', fill: '#000' }); tx.textContent = String(n); }
+    };
+    const done = new Set();
+    for (const [key, b] of boxes) {
+      const [pi, staffNo] = key.split(':'), n = b.rep.n, id = pi + ':' + staffNo + ':' + b.rep.first; if (done.has(id)) continue; done.add(id);
+      if (n === 1) { sign((b.x0 + b.x1) / 2, b.top, 1); continue; }
+      const left = boxes.get(pi + ':' + staffNo + ':' + (b.rep.first + n / 2 - 1)), right = boxes.get(pi + ':' + staffNo + ':' + (b.rep.first + n / 2));
+      if (left && right && left.sys === right.sys) sign((left.x1 + right.x0) / 2, left.top, n); // across the middle bar line, as printed
+      else if (left) sign(left.x1 - 1.9 * u, left.top, n); // the sign's two halves fell on different lines: it closes the first line
+      else if (right) sign(right.x0 + 1.9 * u, right.top, n);
+      else sign((b.x0 + b.x1) / 2, b.top, n);
+    }
+    svg.appendChild(g);
   }
 
   /* brackets round ghost notes: the notation library does not draw them, so they are added to the picture after each drawing */

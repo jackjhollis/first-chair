@@ -34,6 +34,12 @@ async function filesToChart(files, say) {
   }
   let separate = false, counts = null;
   const src = (score, meta) => { const e = pdfEntry(score, meta, 'x'); title = title || e.title; composer = composer || e.composer; return { xml: e.xml, partNames: e.partNames, bars: score.report.bars, check: [...new Set(score.report.flags.map(x => x.bar))].sort((a, b) => a - b), warnings: score.report.warnings || [], swing: !!meta.swing, tempo: (score.report.tempos && score.report.tempos[0] && score.report.tempos[0].bpm) || meta.tempo || null }; };
+  // A conductor's score dropped in with the separate parts would put every instrument in the band twice. The parts are the ones the
+  // players read, so they are used and the score is left out.
+  if (pdfItems.length > 2) {
+    const scores = pdfItems.filter(it => it.score.parts.length >= 4), singles = pdfItems.filter(it => it.score.parts.length < 4);
+    if (scores.length && singles.length >= 3) { for (const it of scores) { pdfItems.splice(pdfItems.indexOf(it), 1); problems.push((it.name || 'The score') + ' is a full score, so it was left out: the separate parts are used instead.'); } }
+  }
   if (pdfItems.length === 1) { const it = pdfItems[0]; sources.push(src(it.score, Object.assign({}, it.meta, { partNames: it.score.parts.map((p, i) => it.meta.partNames[i] || (it.score.parts.length === 1 ? it.name : '')) }))); }
   else if (pdfItems.length) {
     const merged = PS.combine(pdfItems);

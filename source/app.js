@@ -255,6 +255,7 @@ async function openPiece(entry) {
     // (the director's list, or the words printed in the chart when there is no list).
     if (ps.swing != null) doc.setSwing(ps.swing, []);
     else { const base = !!(entry.def && entry.def.swing) || (entry.kind !== 'band' && xmlSwingStart(xml) === true); doc.setSwing(base, entry.def && entry.def.swingAt != null ? entry.def.swingAt : cleanSwingAt(xmlSwingMarks(xml), base)); }
+    doc.repeatSigns = S.settings.repeatSigns !== false;
     await doc.load(xml);
     if (!doc.events.length) throw new Error('This file has no notes to play.');
     S.doc = doc;
@@ -420,6 +421,7 @@ async function togglePlay() {
 }
 function beginAssess() {
   Mic.clear();
+  if (S.doc.uncovered.size) { S.doc.uncovered = new Set(); S.doc.drawRepeats(); }
   const rhythmOnly = S.settings.input === 'clap' || S.part.perc;
   const a = new Assessor(S.doc, S.part, { tol: TIMING_TOL[S.settings.strict] || 0.11, semis: 0.5, octaves: S.settings.octaves, rhythmOnly });
   a.expected = S.expected;
@@ -437,6 +439,15 @@ function saveTake(res) {
   Store.save();
   if (S.entry.kind === 'band' && !S.entry.director) Band.record(S.entry, res, !res.partial && !(S.tr && S.tr.loop));
 }
+/* After a run-through, bars printed as repeat signs where something went wrong are opened up, so the marks on their notes can be seen. */
+function showSlips() {
+  if (!S.doc || !S.doc.hasRepeatSigns() || !S.doc.repeatSigns) return;
+  const bad = new Set();
+  for (const [idx, res] of S.marks) { if (res && res.mark !== 'good') { const exp = S.expected[idx], o = exp && S.doc.occ[exp.occ]; if (o) bad.add(o.mi); } }
+  if (!bad.size) return;
+  const before = S.doc.uncovered.size; S.doc.uncover(bad);
+  if (S.doc.uncovered.size !== before) S.doc.drawRepeats();
+}
 function onStop(info) {
   setPlayIcon(false); $('#countOverlay').hidden = true;
   const a = S.assessor; if (!a) return;
@@ -449,6 +460,7 @@ function onStop(info) {
     const blob = await Mic.stopRecording();
     if (S.recUrl) URL.revokeObjectURL(S.recUrl);
     S.recUrl = blob ? URL.createObjectURL(blob) : null; S.recExt = blob && /mp4|aac/.test(blob.type) ? 'm4a' : 'webm';
+    showSlips();
     if (res) { S.lastResult = res; openDrawer('results', true); }
     else if (!info.seeking) toast('Not enough was played to mark that take.');
   };
@@ -656,6 +668,7 @@ function settingsHtml() {
     <label for="setOffset" class="small">Nudge: <b id="offRead">${s.offsetMs > 0 ? '+' : ''}${s.offsetMs} ms</b></label><input type="range" id="setOffset" min="-150" max="300" step="5" value="${s.offsetMs}">
   </div>
   <div class="card stack"><h3>Playback</h3>
+    ${S.doc && S.doc.hasRepeatSigns() ? sw('setRepSigns', S.settings.repeatSigns !== false, 'Show repeat signs', 'Bars the chart prints as “play the last bar (or two, or four) again” are shown as the sign. They still play, and after a take any of them with a slip opens up to show the notes. Switch off to see every bar written out.') : ''}
     ${S.doc ? sw('setSwing', S.doc.swing, 'Swing the eighth notes', S.doc.swingAt && S.doc.swingAt.length ? 'This chart changes feel at bar ' + S.doc.swingAt.map(r => r[0] + ' (' + (r[1] ? 'swung' : 'straight') + ')').join(', ') + '. Using this switch sets the whole chart one way.' : 'For jazz charts written in straight eighths.') : ''}
     ${sw('setSounds', S.settings.sounds !== false, 'Instrument sounds', 'The band plays with recorded saxes, brass, rhythm section and drums. Switch off on a slow connection for simpler sounds.')}
     <label class="field" for="setAuto"><span>Each loop</span><select id="setAuto"><option value="0" ${sel(0, s.autoSpeed)}>stays at the same tempo</option><option value="5" ${sel(5, s.autoSpeed)}>gets 5% faster</option><option value="10" ${sel(10, s.autoSpeed)}>gets 10% faster</option></select></label>
@@ -895,6 +908,7 @@ function bind() {
     else if (t.id === 'setRec') s.record = t.checked;
     else if (t.id === 'setAuto') { s.autoSpeed = +t.value; if (S.tr) S.tr.opts.autoSpeed = s.autoSpeed / 100; }
     else if (t.id === 'setA4') { s.a4 = Math.max(430, Math.min(450, +t.value || 440)); Sound.a4 = s.a4; }
+    else if (t.id === 'setRepSigns') { S.settings.repeatSigns = t.checked; Store.save(); S.doc.repeatSigns = t.checked; S.doc.drawRepeats(); }
     else if (t.id === 'setSounds') { S.settings.sounds = t.checked; Store.save(); Sound.useSamples = t.checked; if (t.checked && S.doc) Sound.loadFor(S.doc.parts); }
     else if (t.id === 'setSwing') { if (S.tr.playing) S.tr.pause(); S.doc.setSwing(t.checked, []); Store.piece(S.entry.id).swing = t.checked; const pos = S.tr.pos; S.doc.buildTimeline(); S.expected = S.doc.expected(S.part.index); S.marks = new Map(); S.doc.computeLayout(); renderScore(); refreshStrip(); S.tr.seek(Math.min(pos, S.doc.duration - 0.01)); }
     else if (t.id === 'tunerAs') { Tuner.readAs = +t.value; return; }

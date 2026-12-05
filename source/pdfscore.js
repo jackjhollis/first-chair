@@ -788,6 +788,19 @@ PS.readPage = function (pg) {
     for (const r of s.restList) events.push({ x: r.cx, x0: r.x0, x1: r.x1, rest: true, multi: r.multi, c: r.c, q: r.q, dots: columns(r.dotXs), cy: r.cy });
     for (const e of events) e.ticks = Math.round(e.q * Q * (e.dots === 1 ? 1.5 : e.dots === 2 ? 1.75 : e.dots >= 3 ? 1.875 : 1));
     events.sort((a, b) => a.x - b.x);
+    /* A tremolo between two notes (or chords): beams floating between the pair, touching neither stem, or any beams between two half or
+       whole notes, which are never beamed. Each of the two is printed with the length of the whole figure, so each lasts half of it. */
+    { const real = events.filter(e => !e.rest), mine = pool.beams.filter(b => b.home === s && b.x1 - b.x0 > 0.6 * sp);
+      for (let i = 0; i + 1 < real.length; i++) {
+        const A = real[i], B = real[i + 1]; if (A.trem2 || B.trem2 || A.q !== B.q || A.dots !== B.dots || B.x - A.x > 14 * sp) continue;
+        const open = A.q >= 2, ax = A.stem ? A.stem.x : A.x1, bx = B.stem ? B.stem.x : B.x0;
+        const between = mine.filter(b => (open ? b.x0 > ax - 0.4 * sp && b.x1 < bx + 0.4 * sp : b.used === 0 && b.x0 > ax + 0.2 * sp && b.x1 < bx - 0.2 * sp) && b.x1 - b.x0 < (bx - ax) + 0.8 * sp && b.x0 > A.x0 - 0.5 * sp && b.x1 < B.x1 + 0.5 * sp);
+        if (!between.length) continue;
+        if (!open && !(A.beam != null && A.beam === B.beam)) continue; // short notes: the pair is also joined by its own beam
+        const n = Math.min(3, between.length);
+        A.trem2 = 'start'; B.trem2 = 'stop'; A.trem2n = B.trem2n = n; A.ticks = Math.round(A.ticks / 2); B.ticks = Math.round(B.ticks / 2);
+        i++;
+      } }
     /* ghost notes: a bracket close on each side of the notehead (as shapes, or as the font's own bracket signs) */
     { const ps = (s.parens || []).concat(s.marks.filter(m => m.c === 'parenL' || m.c === 'parenR').map(m => ({ x0: m.x0, x1: m.x1, y0: m.y0, y1: m.y1 })));
       if (ps.length) for (const h of s.heads) {
@@ -876,10 +889,13 @@ PS.solveBar = function (evs, T, digits, sp, opts) {
   // is not mixed up with the notes of the other. A note with no stem (a whole note) joins the side that has no stems of its own.
   if (opts.inner === 'top' && total > T) {
     const stemmed = main.filter(e => !e.rest && e.up != null), ups = stemmed.filter(e => e.up), downs = stemmed.filter(e => !e.up), loose = main.filter(e => !e.rest && e.up == null);
-    if ((ups.length && downs.length) || (loose.length && stemmed.length)) {
+    // a drum bar with every stem the same way can still be two lines: the feet (bottom two spaces and below) against the hands
+    const feet = opts.perc && !(ups.length && downs.length) ? stemmed.filter(e => e.heads.every(h => h.pr <= 2)) : [];
+    const byRow = feet.length > 0 && feet.length < stemmed.length;
+    if ((ups.length && downs.length) || (loose.length && stemmed.length) || byRow) {
       const byX = (a, b) => a.x - b.x, long = r => !!(r.flag && r.flag.kind === 'long');
-      const v1 = ups.slice(), v2 = downs.slice();
-      for (const e of loose) { if (!ups.length) v1.push(e); else if (!downs.length) v2.push(e); else (e.heads[0].cy < opts.mid ? v1 : v2).push(e); }
+      const v1 = byRow ? stemmed.filter(e => !feet.includes(e)) : ups.slice(), v2 = byRow ? feet.slice() : downs.slice();
+      for (const e of loose) { if (byRow) (e.heads.every(h => h.pr <= 2) ? v2 : v1).push(e); else if (!ups.length) v1.push(e); else if (!downs.length) v2.push(e); else (e.heads[0].cy < opts.mid ? v1 : v2).push(e); }
       for (const e of main) if (e.rest) (e.cy < opts.mid ? v1 : v2).push(e);
       for (const e of evs) if (e.grace) (e.up === false ? v2 : v1).push(e);
       const d1 = digits.filter(d => d.cy < opts.mid), d2 = digits.filter(d => d.cy >= opts.mid);
@@ -1098,10 +1114,11 @@ PS.buildScore = function (pages, opts = {}) {
           while (n > 2 && !clear(n)) n /= 2;
           if (!clear(n)) continue; // runs off the line, or there are notes under it: leave it alone
           for (let i = edge - n / 2 + 1; i <= edge + n / 2; i++) set(spans[i], n);
+          (spans[edge - n / 2 + 1].repFirst || (spans[edge - n / 2 + 1].repFirst = {}))[k] = true;
         } else {
           const q = spans.find(q2 => mk.cx > q2.x0 && mk.cx < q2.x1); if (!q) continue;
           if (reads[k].events.some(e => e.x > q.x0 && e.x < q.x1 && !e.rest)) continue; // notes in the bar: the sign is something else
-          set(q, 1); if (mk.c === 'repeat2' && !reads.some((r, k2) => k2 !== k && r.events.some(e => e.x > q.x0 && e.x < q.x1))) q.repTwo = true; // two bars drawn as one wide bar
+          set(q, 1); (q.repFirst || (q.repFirst = {}))[k] = true; if (mk.c === 'repeat2' && !reads.some((r, k2) => k2 !== k && r.events.some(e => e.x > q.x0 && e.x < q.x1))) q.repTwo = true; // two bars drawn as one wide bar
         }
       }
     });
@@ -1261,7 +1278,7 @@ PS.buildScore = function (pages, opts = {}) {
           }
           if (rep === 0 && ((span.left && span.left.repeatFwd) || sys.bars.some(g => g.repeatFwd && g.x > span.x0 && g.x < span.x1 && !evs.some(e => e.x < g.x)))) m.repeatFwd = true;
           if (rep === repeatBars - 1 && span.right) { if (span.right.repeatBack) m.repeatBack = true; if (span.right.thick && !span.right.repeatBack && !span.right.repeatFwd) m.final = true; else if (span.right.lines.length === 2 && !span.right.thick) m.double = true; }
-          if (span.rep && span.rep[k]) { m.voices = [[{ rest: true, full: true, t: T, ticks: T, q: 4, dots: 0 }]]; m.repeatOf = span.repTwo ? 2 : span.rep[k]; }
+          if (span.rep && span.rep[k]) { m.voices = [[{ rest: true, full: true, t: T, ticks: T, q: 4, dots: 0 }]]; m.repeatOf = span.repTwo ? 2 : span.rep[k]; m.repeatFirst = !!(span.repFirst && span.repFirst[k]) && rep === 0; }
           else if (repeatBars > 1 || (multi && nParts === 1)) { m.voices = [[{ rest: true, full: true, t: T, ticks: T, q: 4, dots: 0 }]]; m.multi = repeatBars; }
           else {
             const solved = PS.solveBar(evs.filter(e => !e.multi), T, digits, s.sp, { mid: s.ys[2], perc: part.clef === 'perc' });
@@ -1427,7 +1444,10 @@ PS.meta = function (pages, nParts) {
     }
   }
   let header = '';
-  { const left = (pg.words || []).filter(w => w.y < s0.top - 1.5 * s0.sp && w.str.length > 1 && w.x < W * 0.3 && w.x2 < W * 0.62 && !/=\s*\d/.test(w.str) && !/^\d+$/.test(w.str) && w.y > 20 && w.str !== out.title).sort((a, b) => b.size - a.size || a.y - b.y); if (left.length) header = left[0].str; }
+  { const left = (pg.words || []).filter(w => w.y < s0.top - 1.5 * s0.sp && w.str.length > 1 && w.x < W * 0.3 && w.x2 < W * 0.62 && !/=\s*\d/.test(w.str) && !/^\d+$/.test(w.str) && w.y > 20 && w.str !== out.title).sort((a, b) => b.size - a.size || a.y - b.y);
+    // the part's name is the instrument at the top of the page, not the style printed over the first bar
+    const inst = left.find(w => PS.INSTR.some(r => r[0].test(w.str)) || /clap|vox|choir|singer/i.test(w.str)), plain = left.filter(w => !/swing|straight|shuffle|latin|funk|rock|ballad|bossa|samba/i.test(w.str));
+    if (inst) header = inst.str; else if (plain.length) header = plain[0].str; else if (left.length) header = left[0].str; }
   if (nParts > 1 || !out.partNames.length) {
     const names = firstSys.staves.slice(0, nParts).map(s => { const c = (pg.words || []).filter(w => w.x2 < s.x0 + 2 && w.x2 > s.x0 - 14 * s.sp && w.y > s.top - 1.5 * s.sp && w.y < s.bot + 1.5 * s.sp && /[A-Za-z]/.test(w.str)).sort((a, b) => a.y - b.y || a.x - b.x); return c.map(w => w.str).join(' '); });
     if (names.some(Boolean) || nParts > 1) out.partNames = names.map((n, i) => n || (out.partNames[i] || ''));
@@ -1519,19 +1539,32 @@ PS.toMusicXML = function (score, meta, opts = {}) {
       const flushDirs = upTo => { while (dirs.length && dirs[0].x <= upTo) x += dirXml(dirs.shift()); };
       if (si === 0 && (m0.repeatFwd || m0.endStart)) x += `<barline location="left">${m0.repeatFwd ? '<bar-style>heavy-light</bar-style>' : ''}${m0.endStart ? `<ending number="${m0.endStart.join(',')}" type="start"/>` : ''}${m0.repeatFwd ? '<repeat direction="forward"/>' : ''}</barline>`;
       if (m.flag && opts.markDoubtful) x += '<direction placement="above"><direction-type><words font-weight="bold">? check</words></direction-type></direction>';
+      // Bars printed as a repeat sign ("play the last bar, or two, or four, again") are written out in full so they play, and are
+      // also marked as repeats so a reader can show the sign in their place: start at the first bar of each sign, stop after its last.
+      { const prevM = part.measures[mi - 1]; let ms = '';
+        const tag = inner => `<measure-style${nSt > 1 ? ` number="${si + 1}"` : ''}>${inner}</measure-style>`;
+        if (prevM && prevM.repeated && (!m.repeated || m.repeatFirst)) ms += tag('<measure-repeat type="stop"/>');
+        if (m.repeated && (m.repeatFirst || !(prevM && prevM.repeated))) ms += tag(`<measure-repeat type="start" slashes="${m.repeated >= 4 ? 2 : 1}">${m.repeated}</measure-repeat>`);
+        if (ms) x += `<attributes>${ms}</attributes>`; }
       m.voices.forEach((list, vi) => {
         if (vi > 0 && pos > 0) { x += `<backup><duration>${pos}</duration></backup>`; pos = 0; }
         let used = 0;
+        // A voice that adds up to more than the bar holds (a misread) is squeezed into the bar, each note keeping its share, so the
+        // bar lasts what the time signature says and every part reaches the next bar line together.
+        let fit = null;
+        { const tot = list.reduce((sum, e) => sum + (e.grace ? 0 : (e.t || 0) + (e.lead || 0)), 0);
+          if (m.T > 0 && tot > m.T) { fit = new Map(); let cum = 0; for (const e of list) { if (e.grace) continue; const lead = e.lead || 0, p0 = Math.round(cum * m.T / tot), p1 = Math.round((cum + lead) * m.T / tot), p2 = Math.round((cum + lead + (e.t || 0)) * m.T / tot); fit.set(e, { lead: p1 - p0, t: p2 - p1 }); cum += lead + (e.t || 0); } } }
+        const tOf = e => (fit && fit.has(e) ? fit.get(e).t : e.t), leadOf = e => (fit && fit.has(e) ? fit.get(e).lead : (e.lead || 0));
         list.forEach((e, ei) => {
           if (vi === 0) flushDirs(e.x != null ? e.x1 != null ? e.x1 : e.x : Infinity);
-          if (e.lead > 0 && !e.grace) { x += `<forward><duration>${e.lead}</duration></forward>`; used += e.lead; }
+          if (leadOf(e) > 0 && !e.grace) { x += `<forward><duration>${leadOf(e)}</duration></forward>`; used += leadOf(e); }
           if (e.clefBefore) x += `<attributes>${clefXml(e.clefBefore, nSt > 1 ? si + 1 : 0)}</attributes>`;
           const type = PS.TYPES[e.q] || 'quarter', dots = '<dot/>'.repeat(Math.min(3, e.dots || 0));
-          const tm = e.tup ? `<time-modification><actual-notes>${e.tup.actual}</actual-notes><normal-notes>${e.tup.normal}</normal-notes></time-modification>` : '';
+          const tm = e.tup ? `<time-modification><actual-notes>${e.tup.actual}</actual-notes><normal-notes>${e.tup.normal}</normal-notes></time-modification>` : e.trem2 ? '<time-modification><actual-notes>2</actual-notes><normal-notes>1</normal-notes></time-modification>' : '';
           const tupN = e.tup && (e.tup.first || e.tup.last) ? `<tuplet type="${e.tup.first ? 'start' : 'stop'}"/>` : '';
           if (e.rest) {
-            x += e.full ? `<note><rest measure="yes"/><duration>${e.t}</duration><voice>${si * 4 + vi + 1}</voice>${staffEl}</note>` : `<note><rest/><duration>${e.t}</duration><voice>${si * 4 + vi + 1}</voice><type>${type}</type>${dots}${tm}${staffEl}${tupN ? `<notations>${tupN}</notations>` : ''}</note>`;
-            used += e.t; return;
+            x += e.full ? `<note><rest measure="yes"/><duration>${tOf(e)}</duration><voice>${si * 4 + vi + 1}</voice>${staffEl}</note>` : `<note><rest/><duration>${tOf(e)}</duration><voice>${si * 4 + vi + 1}</voice><type>${type}</type>${dots}${tm}${staffEl}${tupN ? `<notations>${tupN}</notations>` : ''}</note>`;
+            used += tOf(e); return;
           }
           let beam = '';
           if (e.beam != null && !e.grace) {
@@ -1543,7 +1576,7 @@ PS.toMusicXML = function (score, meta, opts = {}) {
             x += '<note>' + (e.grace ? (e.q <= 0.5 && !e.beamedGrace ? '<grace slash="yes"/>' : '<grace/>') : '') + (ci > 0 ? '<chord/>' : '');
             if (n.perc) x += `<unpitched><display-step>${PS.STEPS[n.step]}</display-step><display-octave>${n.octave}</display-octave></unpitched>`;
             else x += `<pitch><step>${PS.STEPS[n.step]}</step>${n.alter ? `<alter>${n.alter}</alter>` : ''}<octave>${n.octave}</octave></pitch>`;
-            if (!e.grace) x += `<duration>${e.t}</duration>`;
+            if (!e.grace) x += `<duration>${tOf(e)}</duration>`;
             if (n.tieStop) x += '<tie type="stop"/>';
             if (n.tieStart) x += '<tie type="start"/>';
             x += `<voice>${si * 4 + vi + 1}</voice><type>${type}</type>${dots}`;
@@ -1561,12 +1594,13 @@ PS.toMusicXML = function (score, meta, opts = {}) {
               const ar = (e.arts || []).filter(a => a !== 'fermata');
               if (ar.length) nt += '<articulations>' + [...new Set(ar)].map(a => a === 'strong-accent' ? '<strong-accent type="up"/>' : `<${a}/>`).join('') + '</articulations>';
               if ((e.arts || []).includes('fermata')) nt += '<fermata type="upright"/>';
-              if (e.trem && !e.grace) nt += `<ornaments><tremolo type="single">${e.trem}</tremolo></ornaments>`; // a roll
+              if (e.trem2 && !e.grace) nt += `<ornaments><tremolo type="${e.trem2}">${e.trem2n}</tremolo></ornaments>`; // a tremolo between two notes
+              else if (e.trem && !e.grace) nt += `<ornaments><tremolo type="single">${e.trem}</tremolo></ornaments>`; // a roll
             }
             if (nt) x += `<notations>${nt}</notations>`;
             x += '</note>';
           });
-          if (!e.grace) used += e.t;
+          if (!e.grace) used += tOf(e);
         });
         pos = used;
         if (used < m.T && (m.voices.length > 1 || m.flag || nSt > 1) && used > 0) { x += `<forward><duration>${m.T - used}</duration></forward>`; pos = m.T; }
