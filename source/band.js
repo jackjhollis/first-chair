@@ -175,6 +175,40 @@ function xmlSetTransposes(xml, list) {
   });
 }
 
+/* The tempo a chart starts at, and a way to set it when the mark was misread or never printed.
+   The number is the one printed on the chart (beats a minute); the playing speed follows it in proportion. */
+function xmlTempoMarks(xml) { // tempo marks in the first bar of each part
+  const out = [], re = /<sound\b[^>]*\btempo="([\d.]+)"[^>]*>/g; let m;
+  while ((m = re.exec(xml))) {
+    const part = xml.lastIndexOf('<part id=', m.index); if (part < 0) continue;
+    const barEnd = xml.lastIndexOf('</measure>', m.index); if (barEnd > part) continue; // past the first bar
+    const s0 = Math.max(xml.lastIndexOf('<direction>', m.index), xml.lastIndexOf('<direction ', m.index)), e0 = xml.indexOf('</direction>', m.index);
+    const inside = s0 > part && e0 >= 0 && xml.indexOf('</direction>', s0) === e0;
+    const a = inside ? s0 : m.index, b = inside ? e0 + 12 : m.index + m[0].length, block = xml.slice(a, b);
+    const pm = /<per-minute>\s*([\d.]+)\s*<\/per-minute>/.exec(block), wd = /<words[^>]*>[^<]*?=\s*(\d{2,3})/.exec(block);
+    out.push({ a, b, block, qpm: +m[1], printed: pm ? +pm[1] : wd ? +wd[1] : +m[1] });
+  }
+  return out;
+}
+function xmlTempo(xml) { const t = xmlTempoMarks(xml)[0]; return t ? Math.round(t.printed) : null; }
+function xmlSetTempo(xml, bpm) {
+  bpm = Math.round(+bpm); if (!(bpm >= 30 && bpm <= 320)) return xml;
+  const marks = xmlTempoMarks(xml);
+  if (!marks.length) { // no mark at all: put one at the top of the first part
+    const part = xml.indexOf('<part id='); if (part < 0) return xml;
+    const bar = xml.indexOf('<measure', part), open = xml.indexOf('>', bar) + 1, barEnd = xml.indexOf('</measure>', open); if (bar < 0 || barEnd < 0) return xml;
+    const attrs = xml.indexOf('</attributes>', open), note = xml.indexOf('<note', open);
+    const at = attrs >= 0 && attrs < barEnd && (note < 0 || attrs < note) ? attrs + 13 : open;
+    return xml.slice(0, at) + `<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${bpm}</per-minute></metronome></direction-type><sound tempo="${bpm}"/></direction>` + xml.slice(at);
+  }
+  for (const t of marks.reverse()) { // last first, so the earlier positions stay true
+    const q = Math.round((t.qpm * bpm / (t.printed || t.qpm)) * 100) / 100;
+    const block = t.block.replace(/(<per-minute>\s*)[\d.]+(\s*<\/per-minute>)/, '$1' + bpm + '$2').replace(/(<words[^>]*>[^<]*?=\s*)\d{2,3}/, '$1' + bpm).replace(/(<sound\b[^>]*\btempo=")[\d.]+"/, '$1' + q + '"');
+    xml = xml.slice(0, t.a) + block + xml.slice(t.b);
+  }
+  return xml;
+}
+
 /* ---------- student side ---------- */
 const Band = {
   joining: null, err: '', busy: false, formOpen: false, paused: false, timer: null,

@@ -540,6 +540,11 @@ table.map.wide select { max-width: 340px; }
 .read-line.warn { color: var(--ink); border-left: 3px solid var(--timing); padding-left: 10px; }
 .inline-check { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--ink); margin-left: 6px; }
 
+.tempo-field { font-weight: 650; white-space: nowrap; }
+.tempo-field input, .review-fields label.narrow input { width: 5.5em; }
+.tempo-field input { margin: 0 4px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--ink); font: inherit; }
+.tempo-line .muted { margin: 0 10px 0 6px; }
+
 </style>
 </head>
 <body>
@@ -1614,8 +1619,9 @@ function parseXmlMeta(xml) {
       });
       me.querySelectorAll('direction-type > words').forEach(w => {
         const t = w.textContent;
-        if (/\bd\.?\s?c\.?\b|da capo/i.test(t)) r.dacapo = true;
-        if (/\bd\.?\s?s\.?\b|dal segno/i.test(t)) r.dalsegno = true;
+        // with the dots, or followed by "al Coda" / "al Fine", or spelt out: two bare letters are more often chord symbols
+        if (/(^|[^a-z])d\.\s?c\.|(^|[^a-z])d\.?\s?c\.?\s+al\b|da capo/i.test(t)) r.dacapo = true;
+        if (/(^|[^a-z])d\.\s?s\.|(^|[^a-z])d\.?\s?s\.?\s+al\b|dal segno/i.test(t)) r.dalsegno = true;
         if (/to coda/i.test(t)) r.tocoda = true;
         else if (/^\s*fine\s*$/i.test(t)) r.fine = true;
       });
@@ -2553,6 +2559,8 @@ PS.layoutPage = function (ex, pageNo) {
     if (musicFonts.has(g.font)) {
       const mid = (s.top + s.bot) / 2, wS = g.bb.w / s.sp, hS = g.bb.h / s.sp;
       if (r && r.d < 0.2) place(s, r.c, g.bb, { size: r.size, d: r.d, af: r.af, oy: g.oy, ox: g.ox });
+      // bar-repeat signs in hand-drawn fonts are looser than the standard shapes: a slash or two with a dot each side, across the middle of the staff
+      else if (r && r.d < 0.36 && (r.c === 'repeat1' || r.c === 'repeat2') && hS > 1.4 && hS < 3.2 && wS > 1.2 && wS < 5 && Math.abs(g.bb.cy - mid) < 0.9 * s.sp) place(s, r.c, g.bb, { size: r.size, d: r.d });
       // hand-drawn fonts draw the open diamond of rhythm notation larger and looser than the standard shapes
       else if (r && r.d < 0.34 && /Diamond|Slash/.test(r.c) && Math.abs(g.bb.cy - mid) < 2.6 * s.sp) place(s, r.c, g.bb, { size: r.size, d: r.d, af: r.af, oy: g.oy, ox: g.ox });
       // a circled cross (open hi-hat in drum parts): about one notehead square, drawn as a ring with a cross inside
@@ -2560,9 +2568,39 @@ PS.layoutPage = function (ex, pageNo) {
       // a percussion clef: two upright bars, centred on the staff at the start of the line
       else if (hS > 2.4 && hS < 4.6 && wS > 0.5 && wS < 1.8 && Math.abs(g.bb.cy - mid) < 0.7 * s.sp && g.bb.cx < s.x0 + 6 * s.sp) place(s, 'percClef', g.bb, { size: 1, d: 0.19, oy: g.oy, ox: g.ox });
       else if (g.bb.cy > s.top - s.sp && g.bb.cy < s.bot + s.sp && g.bb.h > 0.3 * s.sp) s.unknown++;
-    } else if (r && r.d < 0.16 && (r.c === 'segno' || r.c === 'coda') && g.bb.h > 1.8 * s.sp && g.bb.cy < s.top + s.sp) {
+    } else if (r && r.d < 0.16 && (r.c === 'segno' || r.c === 'coda') && g.bb.h > 1.8 * s.sp && g.bb.cy < s.top + s.sp
+      // and it is not part of a chord symbol: a look-alike there (the half-diminished circle, say) has the chord's letter, an accidental
+      // or a number hard against its left side, or a number hard against its right
+      && !pre.some(o => { if (o.g === g || musicFonts.has(o.g.font)) return false; const b = o.g.bb, u = o.g.uni || '';
+        if (!(b.y0 < g.bb.y0 + g.bb.h && b.y0 + b.h > g.bb.y0)) return false;
+        const left = b.x0 < g.bb.x0 && b.x0 + b.w > g.bb.x0 - 0.45 * s.sp, right = b.x0 > g.bb.x0 && b.x0 < g.bb.x0 + g.bb.w + 0.45 * s.sp;
+        return (left && /^[A-G0-9#b\u266d\u266f]$/.test(u)) || (right && /^[0-9]$/.test(u)); })) {
+
       place(s, r.c, g.bb, { size: r.size, d: r.d }); // some programs set the segno and coda signs in a text font
     } else if (/^[0-9]$/.test(g.uni || '')) s.digits.push({ c: 'digit', n: +g.uni, x0: g.bb.x0, x1: g.bb.x1, y0: g.bb.y0, y1: g.bb.y1, cx: g.bb.cx, cy: g.bb.cy, w: g.bb.w, h: g.bb.h, text: true });
+  }
+  // bar-repeat signs drawn as shapes: a slanted bar (or two side by side) through the middle of the staff with a dot each side
+  { const slashes = [];
+    for (const sh of ex.shapes) {
+      const q = sh.subs && sh.subs.length === 1 && !sh.curve ? sh.subs[0] : null; if (!q || q.length < 4 || q.length > 5) continue;
+      const st = staffAt(sh.bb.cx, sh.bb.cy); if (!st) continue; const sp = st.sp, mid = (st.top + st.bot) / 2;
+      if (sh.bb.h < 1.5 * sp || sh.bb.h > 2.6 * sp || sh.bb.w < 1.2 * sp || sh.bb.w > 3.4 * sp || Math.abs(sh.bb.cy - mid) > 0.7 * sp) continue;
+      const topPts = q.filter(pt => Math.abs(pt[1] - sh.bb.y0) < 0.1 * sp), botPts = q.filter(pt => Math.abs(pt[1] - (sh.bb.y0 + sh.bb.h)) < 0.1 * sp);
+      if (topPts.length !== 2 || botPts.length !== 2) continue;
+      const tx = (topPts[0][0] + topPts[1][0]) / 2, bx = (botPts[0][0] + botPts[1][0]) / 2, tw = Math.abs(topPts[0][0] - topPts[1][0]), bw = Math.abs(botPts[0][0] - botPts[1][0]);
+      if (tx - bx < 0.9 * sp || tw > 1.4 * sp || bw > 1.4 * sp || tw < 0.2 * sp) continue; // leans to the right, with short flat ends
+      if (!slashes.some(o => o.st === st && Math.abs(o.bb.x0 - sh.bb.x0) < 0.2 * sp)) slashes.push({ st, bb: sh.bb });
+    }
+    slashes.sort((a, b) => a.bb.x0 - b.bb.x0);
+    for (let i = 0; i < slashes.length; i++) {
+      const a = slashes[i]; if (a.used) continue; const st = a.st, sp = st.sp, group = [a];
+      for (let j = i + 1; j < slashes.length && slashes[j].st === st && slashes[j].bb.x0 - group[group.length - 1].bb.x0 < 2.2 * sp; j++) { slashes[j].used = true; group.push(slashes[j]); }
+      const x0 = group[0].bb.x0, x1 = group[group.length - 1].bb.x0 + group[group.length - 1].bb.w, mid = (st.top + st.bot) / 2;
+      const dots = st.dots.filter(d => d.cx > x0 - 1.2 * sp && d.cx < x1 + 1.2 * sp && Math.abs(d.cy - mid) < 1.4 * sp);
+      if (dots.length < 2) continue;
+      dots.forEach(d => { d.repeat = true; });
+      st.marks.push({ c: group.length > 1 ? 'repeat2' : 'repeat1', x0, x1, y0: a.bb.y0, y1: a.bb.y0 + a.bb.h, cx: (x0 + x1) / 2, cy: a.bb.y0 + a.bb.h / 2, w: x1 - x0, h: a.bb.h, d: 0 });
+    }
   }
   // symbols drawn as filled outlines instead of font characters (some PDF exports do this)
   const outlineMode = musicFonts.size === 0;
@@ -2689,7 +2727,16 @@ PS.layoutPage = function (ex, pageNo) {
   const pool = { stems: [], beams: [], flags: [], dots: [], accs: [], curves: [] };
   for (const s of staves) { for (const k of Object.keys(pool)) { for (const it of s[k]) { it.home = s; pool[k].push(it); } } s.pool = pool; }
   const words = PS.joinText(ex.texts);
-  return { staves, systems, pool, width: ex.width, height: ex.height, words, images: ex.images, musicFonts: [...musicFonts], outlineMode, fontStat: [...fontStat.entries()] };
+  // hairpins: two thin slanted lines that meet at one end and stand apart at the other
+  const wedges = [];
+  { const sp0 = staves[0].sp, used = new Set();
+    const cand = D.filter(d => Math.abs(d.x2 - d.x1) > 2.5 * sp0 && Math.abs(d.y2 - d.y1) < 0.22 * Math.abs(d.x2 - d.x1) && (d.w || 0) < 0.4 * sp0).map(d => (d.x1 <= d.x2 ? { xa: d.x1, ya: d.y1, xb: d.x2, yb: d.y2 } : { xa: d.x2, ya: d.y2, xb: d.x1, yb: d.y1 }));
+    cand.forEach((p, i) => { if (used.has(i)) return; for (let j = i + 1; j < cand.length; j++) { if (used.has(j)) continue; const q = cand[j];
+      const meetL = Math.hypot(p.xa - q.xa, p.ya - q.ya) < 0.35 * sp0, meetR = Math.hypot(p.xb - q.xb, p.yb - q.yb) < 0.35 * sp0, gapL = Math.abs(p.ya - q.ya), gapR = Math.abs(p.yb - q.yb);
+      if (meetL && !meetR && Math.abs(p.xb - q.xb) < sp0 && gapR > 0.5 * sp0 && gapR < 4 * sp0) { wedges.push({ x0: p.xa, x1: Math.max(p.xb, q.xb), y: p.ya, cresc: true }); used.add(i); used.add(j); break; }
+      if (meetR && !meetL && Math.abs(p.xa - q.xa) < sp0 && gapL > 0.5 * sp0 && gapL < 4 * sp0) { wedges.push({ x0: Math.min(p.xa, q.xa), x1: p.xb, y: p.yb, cresc: false }); used.add(i); used.add(j); break; } } });
+  }
+  return { staves, systems, pool, width: ex.width, height: ex.height, words, wedges, images: ex.images, musicFonts: [...musicFonts], outlineMode, fontStat: [...fontStat.entries()] };
 };
 
 /* single characters -> lines of text */
@@ -3025,7 +3072,8 @@ PS.assignWords = function (pg) {
     if (str.length === 1 && /[^\x00-\x7f]/.test(str)) return; // a lone symbol from a text font: not something to print as words
     if (w.y < top && (w.size >= 17 || w.y < top - 4.6 * sp || w.y < pg.height * 0.1)) return; // title, composer, part name, page header
     // instructions that change the order of play; they act at the end of the bar they are printed over
-    const jump = /\bd\.?\s?s\.?(\b|$)|dal segno/i.test(str) ? 'dalsegno' : /\bd\.?\s?c\.?(\b|$)|da capo/i.test(str) ? 'dacapo' : /to coda/i.test(str) ? 'tocoda' : /^\s*fine\.?\s*$/i.test(str) ? 'fine' : null;
+    // "D.S." and "D.C." with their dots, or followed by "al Coda" / "al Fine", or spelt out. Two letters on their own are more often chord symbols.
+    const jump = /(^|[^a-z])d\.\s?s\.|(^|[^a-z])d\.?\s?s\.?\s+al\b|dal segno/i.test(str) ? 'dalsegno' : /(^|[^a-z])d\.\s?c\.|(^|[^a-z])d\.?\s?c\.?\s+al\b|da capo/i.test(str) ? 'dacapo' : /to coda/i.test(str) ? 'tocoda' : /^\s*fine\.?\s*$/i.test(str) ? 'fine' : null;
     if (jump) { s.dirs.push({ kind: 'jump', jump, x: w.x, x2: w.x2, text: str, above: hit.above }); return; }
     if (/^\s*coda\s*$/i.test(str)) { s.dirs.push({ kind: 'coda', x: w.x, x2: w.x2, text: str, above: true, word: true }); return; }
     s.dirs.push({ kind: 'words', x: w.x, text: str, above: hit.above });
@@ -3042,6 +3090,8 @@ PS.assignWords = function (pg) {
     }
   }
   for (const s of staves) for (const mk of s.marks) if ((mk.c === 'segno' || mk.c === 'coda') && !mk.used && mk.cy < s.top + s.sp) { mk.used = true; s.dirs.push({ kind: mk.c, x: mk.x0, x2: mk.x1, above: true }); }
+  // hairpins belong to the staff they sit against: one mark where the hairpin opens, one where it ends
+  for (const wd of pg.wedges || []) { const hit = nearest((wd.x0 + wd.x1) / 2, wd.y); if (!hit || wd.x0 < hit.s.x0 - hit.s.sp || wd.x1 > hit.s.x1 + 2 * hit.s.sp) continue; hit.s.dirs.push({ kind: 'wedge', x: wd.x0, wedge: wd.cresc ? 'crescendo' : 'diminuendo', above: hit.above }, { kind: 'wedge', x: wd.x1 - 0.5 * hit.s.sp, wedge: 'stop', above: hit.above }); }
   for (const s of staves) for (const mk of s.marks) if (PS.DYN[mk.c] && !mk.used) { mk.used = true; s.dirs.push({ kind: 'dyn', x: mk.x0, text: PS.DYN[mk.c], above: mk.cy < (s.top + s.bot) / 2 }); }
 };
 
@@ -3069,8 +3119,31 @@ PS.buildScore = function (pages, opts = {}) {
       spans.push({ x0: start, x1: g.x0, left, right: g }); start = g.x1; left = g;
     }
     if (start < sys.x1 - 2.5 * sp && reads.some(r => r.events.some(e => e.x > start && !e.multi))) spans.push({ x0: start, x1: sys.x1 + sp, left, right: null });
+    // Bar-repeat signs. One sitting inside a bar means "play the last bar again". One sitting on a bar line, usually with a 2 or a 4
+    // over it, covers that many bars (half each side of the line) and means "play the last 2 (or 4) bars again".
+    staves.forEach((s, k) => {
+      for (const mk of s.marks || []) {
+        if ((mk.c !== 'repeat1' && mk.c !== 'repeat2') || mk.cy < s.top - 0.5 * sp || mk.cy > s.bot + 0.5 * sp) continue;
+        // the number over it: a small digit, or one drawn in the time-signature numerals
+        const dg = (s.digits || []).concat((s.ts || []).filter(t => /^ts\d$/.test(t.c)).map(t => Object.assign(t, { n: +t.c.slice(2) }))).filter(d => Math.abs(d.cx - mk.cx) < 2 * sp && d.cy < s.top - 0.3 * sp && d.cy > s.top - 5 * sp && !d.volta).sort((p, q) => q.cy - p.cy)[0];
+        const edge = spans.findIndex((q, i) => i < spans.length - 1 && Math.abs(q.x1 - mk.cx) < 1.6 * sp || (i < spans.length - 1 && Math.abs(spans[i + 1].x0 - mk.cx) < 1.6 * sp));
+        const set = (q, n) => { (q.rep || (q.rep = {}))[k] = n; if (dg) dg.volta = true; };
+        if (edge >= 0) {
+          // the bars it covers are empty: a 4 over a sign with notes two bars away is a count ("fourth time"), not a four-bar repeat
+          const clear = n2 => edge - n2 / 2 + 1 >= 0 && edge + n2 / 2 < spans.length && spans.slice(edge - n2 / 2 + 1, edge + n2 / 2 + 1).every(q => !reads[k].events.some(e => e.x > q.x0 && e.x < q.x1 && !e.rest));
+          let n = dg && (dg.n === 2 || dg.n === 4 || dg.n === 8) ? dg.n : (mk.c === 'repeat2' && !dg && clear(4) ? 4 : 2);
+          while (n > 2 && !clear(n)) n /= 2;
+          if (!clear(n)) continue; // runs off the line, or there are notes under it: leave it alone
+          for (let i = edge - n / 2 + 1; i <= edge + n / 2; i++) set(spans[i], n);
+        } else {
+          const q = spans.find(q2 => mk.cx > q2.x0 && mk.cx < q2.x1); if (!q) continue;
+          if (reads[k].events.some(e => e.x > q.x0 && e.x < q.x1 && !e.rest)) continue; // notes in the bar: the sign is something else
+          set(q, 1); if (mk.c === 'repeat2' && !reads.some((r, k2) => k2 !== k && r.events.some(e => e.x > q.x0 && e.x < q.x1))) q.repTwo = true; // two bars drawn as one wide bar
+        }
+      }
+    });
     // a gap between bar lines with nothing in it is not a bar (repeat signs, or the clef and key before a repeat at the start of a line)
-    for (let i = spans.length - 1; i >= 0; i--) { const sp2 = spans[i]; if (!reads.some(r => r.events.some(e => e.x > sp2.x0 && e.x < sp2.x1))) { if (spans[i + 1]) { spans[i + 1].x0 = sp2.x0; if (sp2.left && sp2.left.repeatFwd) spans[i + 1].left = sp2.left; } spans.splice(i, 1); } }
+    for (let i = spans.length - 1; i >= 0; i--) { const sp2 = spans[i]; if (!sp2.rep && !reads.some(r => r.events.some(e => e.x > sp2.x0 && e.x < sp2.x1))) { if (spans[i + 1]) { spans[i + 1].x0 = sp2.x0; if (sp2.left && sp2.left.repeatFwd) spans[i + 1].left = sp2.left; } spans.splice(i, 1); } }
     if (!spans.length) spans.push({ x0: sys.x0, x1: sys.x1 + sp, left: null, right: null });
 
     // ties and slurs inside the system
@@ -3086,7 +3159,8 @@ PS.buildScore = function (pages, opts = {}) {
       for (const c of reads[k].curves.slice().sort((p, q) => (p.xr - p.xl) - (q.xr - q.xl))) if (!curves.some(o => Math.abs(o.xl - c.xl) < 0.35 * sp && Math.abs(o.xr - c.xr) < 0.35 * sp && Math.abs(o.yl - c.yl) < 0.35 * sp && Math.abs(o.yr - c.yr) < 0.35 * sp)) curves.push(c);
       curves.forEach((c, ci) => {
         // in a chord with a second, some heads sit a column over, so the curve starts or stops a head-width away from them
-        const reach = h => (h.ev.x1 - h.ev.x0 > 1.6 * h.w ? 2.7 : 1.3) * sp;
+        // and on a dotted chord each tie starts after the dots, which sit further out for the notes in the middle
+        const reach = h => ((h.ev.x1 - h.ev.x0 > 1.6 * h.w ? 2.7 : 1.3) + (h.ev.dots ? 1.3 + 0.9 * h.ev.dots : 0)) * sp;
         const A = heads.filter(h => c.xl > h.cx - 0.5 * sp && c.xl < h.x1 + reach(h) && Math.abs(c.yl - h.cy) < 1.4 * sp);
         const B = heads.filter(h => c.xr < h.cx + 0.5 * sp && c.xr > h.x0 - reach(h) && Math.abs(c.yr - h.cy) < 1.4 * sp);
         c.A = A; c.B = B;
@@ -3105,6 +3179,27 @@ PS.buildScore = function (pages, opts = {}) {
       // best-fitting pairs first, so each curve in a chord takes its own pair of notes
       const usedC = new Set();
       for (const q of cands.sort((x, y) => x.cost - y.cost)) { if (usedC.has(q.ci) || q.a.tieStart || q.b.tieStop) continue; usedC.add(q.ci); q.a.tieStart = true; q.b.tieStop = true; }
+      // A chord tied to the next chord: every curve between the two belongs to a note they share. A curve that found
+      // no notehead of its own (it starts clear of the dots, or sits between two heads) takes the nearest untied one.
+      {
+        const pairs = new Map(); // "ei>ei" -> the two events, for neighbours already joined by a tie
+        for (const h of heads) if (h.tieStart) { const b = heads.find(o => o.tieStop && o.pr === h.pr && o.ei === h.ei + 1); if (b) pairs.set(h.ei + '>' + b.ei, [h.ev, b.ev]); }
+        for (const [ea, eb] of pairs.values()) {
+          const free = () => ea.heads.filter(h => !h.tieStart && eb.heads.some(o => o.pr === h.pr && !o.tieStop));
+          if (!free().length) continue;
+          const aR = Math.max(...ea.heads.map(h => h.x1)), bL = Math.min(...eb.heads.map(h => h.x0));
+          const yTop = Math.min(...ea.heads.concat(eb.heads).map(h => h.cy)) - 1.6 * sp, yBot = Math.max(...ea.heads.concat(eb.heads).map(h => h.cy)) + 1.6 * sp;
+          curves.forEach((c, ci) => {
+            if (usedC.has(ci) || Math.abs(c.yl - c.yr) > 0.75 * sp) return;
+            if (c.xl < ea.x0 - 0.5 * sp || c.xl > aR + 4.5 * sp || c.xr > eb.x1 + 0.5 * sp || c.xr < bL - 4.5 * sp || c.yl < yTop || c.yl > yBot) return;
+            const h = free().sort((p, q) => Math.abs(c.yl - p.cy) - Math.abs(c.yl - q.cy))[0]; if (!h) return;
+            usedC.add(ci); h.tieStart = true; eb.heads.find(o => o.pr === h.pr && !o.tieStop).tieStop = true;
+          });
+          // the same chord again with all but one note tied: the last curve was drawn on top of another, or not at all
+          const left = free(), same = ea.heads.length === eb.heads.length && ea.heads.every(h => eb.heads.some(o => o.pr === h.pr));
+          if (same && ea.heads.length >= 3 && left.length === 1 && left[0] !== ea.heads.reduce((m, h) => (h.cy < m.cy ? h : m)) && left[0] !== ea.heads.reduce((m, h) => (h.cy > m.cy ? h : m))) { left[0].tieStart = true; eb.heads.find(o => o.pr === left[0].pr).tieStop = true; }
+        }
+      }
       // the note a slur end belongs to: close in x, and the curve end is near its head or the tip of its stem
       const nearest = (x, list, y) => { let best = null, bd = Infinity; for (const e of list) { const dx = Math.abs(e.x - x); if (dx > 2.2 * sp) continue; const ys = e.heads.map(h => h.cy).concat(e.stem ? [e.stem.y0, e.stem.y1].filter(v => v != null) : []); const dy = Math.min(...ys.map(v => Math.abs(v - y))); if (dy > 4 * sp) continue; const d = dx + 0.3 * dy; if (d < bd) { bd = d; best = e; } } return best; };
       const part = parts[k], rest = [], incoming = [];
@@ -3114,9 +3209,12 @@ PS.buildScore = function (pages, opts = {}) {
       const slurIn = [];
       for (const c of incoming) {
         const b = c.B.slice().sort((p, q) => Math.abs(c.yr - p.cy) - Math.abs(c.yr - q.cy))[0];
-        const hi = b && b.ev === evs[0] && Math.abs(c.yl - c.yr) < 0.75 * sp && c.xr - c.xl < 9 * sp ? hanging.findIndex(h => h.pr === b.pr && !h.done) : -1;
+        const hi = b && b.ev === evs[0] && Math.abs(c.yl - c.yr) < 0.75 * sp ? hanging.findIndex(h => h.pr === b.pr && !h.done) : -1;
         if (hi >= 0) { hanging[hi].done = true; hanging[hi].head.tieOut = true; b.tieIn = true; } else slurIn.push(c);
       }
+      // a chord held over the line: once one of its notes is tied across, so is every note the two chords share
+      // (the engraver draws the arriving half of the ties for the outside notes only)
+      if (evs.length) for (const h of hanging) if (!h.done && hanging.some(o => o.done && o.head.ev === h.head.ev)) { const b = evs[0].heads.find(o => o.pr === h.pr && !o.tieIn); if (b) { h.done = true; h.head.tieOut = true; b.tieIn = true; } }
       // what was left hanging and found no tie on this line was the start of a slur
       let open = part.slurOpen || 0;
       for (const h of hanging) if (!h.done) { h.head.ev.slurStart = (h.head.ev.slurStart || 0) + 1; open++; }
@@ -3126,7 +3224,9 @@ PS.buildScore = function (pages, opts = {}) {
         const level = Math.abs(c.yl - c.yr) < 0.75 * sp;
         if (c.out) { // runs off the end of the line: from the last note and level, it may be a tie or a slur; the next line decides
           const a = c.A.slice().sort((p, q) => Math.abs(c.yl - p.cy) - Math.abs(c.yl - q.cy))[0];
-          if (a && level && a.ev === evs[evs.length - 1] && c.xr - c.xl < 9 * sp) { part.hanging.push({ head: a, pr: a.pr }); continue; }
+          const lastEv = evs[evs.length - 1];
+          const a2 = a && a.ev === lastEv && !part.hanging.some(h => h.head === a) ? a : (level && lastEv && c.xl > lastEv.x0 - 0.5 * sp && c.xl < lastEv.x1 + 4.5 * sp ? lastEv.heads.filter(h => !part.hanging.some(o => o.head === h) && Math.abs(c.yl - h.cy) < 1.6 * sp).sort((p, q) => Math.abs(c.yl - p.cy) - Math.abs(c.yl - q.cy))[0] : null);
+          if (a2 && level) { part.hanging.push({ head: a2, pr: a2.pr }); continue; }
           const st = nearest(c.xl, evs, c.yl); if (st) { st.slurStart = (st.slurStart || 0) + 1; part.slurOpen++; } continue;
         }
         // a second drawing of a tie that has already been read
@@ -3174,6 +3274,7 @@ PS.buildScore = function (pages, opts = {}) {
       // a multi-bar rest: a thick bar, or old-style long rests, alone in the bar with a number above
       const ev0 = perStaff[0].evs;
       const multi = ev0.find(e => e.multi) || (ev0.length && ev0.every(e => e.rest) && ev0.find(e => /restLonga|restMaxima|restDouble/.test(e.c)) ? { x0: Math.min(...ev0.map(e => e.x0)), x1: Math.max(...ev0.map(e => e.x1)), church: true } : null);
+      if (span.repTwo && nParts === 1 && !multi) repeatBars = 2;
       if (multi && nParts === 1) {
         // the count is the row of digits just above the bar, over the thick rest line
         const s = perStaff[0].s, cand = s.digits.filter(d => d.cx > multi.x0 - 1.5 * sp && d.cx < multi.x1 + 1.5 * sp && d.cy < s.top + 0.2 * sp && d.cy > s.top - 5 * sp);
@@ -3197,7 +3298,8 @@ PS.buildScore = function (pages, opts = {}) {
           }
           if (rep === 0 && ((span.left && span.left.repeatFwd) || sys.bars.some(g => g.repeatFwd && g.x > span.x0 && g.x < span.x1 && !evs.some(e => e.x < g.x)))) m.repeatFwd = true;
           if (rep === repeatBars - 1 && span.right) { if (span.right.repeatBack) m.repeatBack = true; if (span.right.thick && !span.right.repeatBack && !span.right.repeatFwd) m.final = true; else if (span.right.lines.length === 2 && !span.right.thick) m.double = true; }
-          if (repeatBars > 1 || (multi && nParts === 1)) { m.voices = [[{ rest: true, full: true, t: T, ticks: T, q: 4, dots: 0 }]]; m.multi = repeatBars; }
+          if (span.rep && span.rep[k]) { m.voices = [[{ rest: true, full: true, t: T, ticks: T, q: 4, dots: 0 }]]; m.repeatOf = span.repTwo ? 2 : span.rep[k]; }
+          else if (repeatBars > 1 || (multi && nParts === 1)) { m.voices = [[{ rest: true, full: true, t: T, ticks: T, q: 4, dots: 0 }]]; m.multi = repeatBars; }
           else {
             const solved = PS.solveBar(evs.filter(e => !e.multi), T, digits, s.sp, { mid: s.ys[2] });
             m.voices = solved.voices; m.midClefs = midClefs;
@@ -3307,6 +3409,17 @@ PS.buildScore = function (pages, opts = {}) {
       if (m.flag) report.flags.push({ part: part.index, bar: m.no, kind: m.flag.kind, got: m.flag.got, want: m.flag.want, rect: m.rect });
     });
   }
+  /* bars that say "play the last bar (or two, or four) again" are written out in full, so they show and play */
+  for (const part of parts) {
+    let n = 0;
+    part.measures.forEach((m, i) => {
+      const src = m.repeatOf && part.measures[i - m.repeatOf]; if (!src) return;
+      m.voices = src.voices.map(v => v.map(e => Object.assign({}, e, { x: null, x0: null, x1: null, slurStart: 0, slurStop: 0, sl: null, clefBefore: null, notes: e.notes ? e.notes.map(q => Object.assign({}, q)) : e.notes })));
+      m.midClefs = null; m.flag = null; m.repeated = m.repeatOf; n++;
+      for (const v of m.voices) for (const e of v) if (e.notes) report.notes += e.notes.length;
+    });
+    if (n) report.repeatedBars = (report.repeatedBars || 0) + n;
+  }
   report.bars = parts[0] ? parts[0].measures.length : 0;
   return { parts, report };
 };
@@ -3379,12 +3492,14 @@ PS.toMusicXML = function (score, meta, opts = {}) {
     const lead = parts[grp[0]], nSt = grp.length;
     const tr = opts.transpose && opts.transpose[grp[0]] != null ? opts.transpose[grp[0]] : PS.transposeFor(names[grp[0]]);
     x += `<part id="P${gi + 1}">\n`;
-    for (const pi0 of grp) { const part = parts[pi0];
-    // slurs: keep only the ones with both ends, numbered so nested slurs stay apart
-    { const open = []; for (const m of part.measures) { const evs = [].concat(...m.voices).filter(e => !e.rest && e.notes).sort((a, b) => a.x - b.x); for (const e of evs) { e.sl = [];
+    grp.forEach((pi0, si0) => { const part = parts[pi0];
+    // slurs: keep only the ones with both ends, numbered so nested slurs stay apart and each staff of a piano part has its own numbers.
+    // A slur ends on the line it starts on or the next one: a start still waiting after that never had an end, and is dropped.
+    { let open = [], line = 0; part.measures.forEach((m, mi) => { if (m.newSystem || m.newPage) line++; const evs = [].concat(...m.voices).filter(e => !e.rest && e.notes).sort((a, b) => a.x - b.x); for (const e of evs) { e.sl = [];
+        open = open.filter(o => line - o.line <= 1 && mi - o.mi <= 16);
         for (let i = 0; i < (e.slurStop || 0); i++) { const st = open.pop(); if (st) { st.e.sl.push({ type: 'start', number: st.n }); e.sl.push({ type: 'stop', number: st.n }); } }
-        for (let i = 0; i < (e.slurStart || 0); i++) if (open.length < 2) open.push({ e, n: open.length + 1 }); } } }
-    }
+        for (let i = 0; i < (e.slurStart || 0); i++) if (open.length < 2) open.push({ e, n: si0 * 2 + [1, 2].find(v => !open.some(o => o.n === si0 * 2 + v)), line, mi }); } }); }
+    });
     lead.measures.forEach((m0, mi) => {
       x += `<measure number="${m0.pickup ? 0 : m0.no - (lead.measures[0].pickup ? 1 : 0)}"${m0.pickup ? ' implicit="yes"' : ''}>`;
       if (m0.newSystem) x += `<print ${m0.newPage ? 'new-page' : 'new-system'}="yes"/>`;
@@ -3418,6 +3533,9 @@ PS.toMusicXML = function (score, meta, opts = {}) {
         if (d.kind === 'jump') return `${pl}<words font-weight="bold">${esc(d.text)}</words></direction-type>${staffEl}<sound ${d.jump === 'dalsegno' ? 'dalsegno="segno"' : d.jump === 'dacapo' ? 'dacapo="yes"' : d.jump === 'tocoda' ? 'tocoda="coda"' : 'fine="yes"'}/></direction>`;
         if (d.kind === 'ending') return '';
         if (d.kind === 'reh') return `${pl}<rehearsal>${esc(d.text)}</rehearsal></direction-type>${staffEl}</direction>`;
+        // Hairpins are read (kind 'wedge') but not written out yet: in a chart with many parts the notation display draws every one
+        // as a stub a few millimetres long, and a stub of a diminuendo looks like an accent. Left out until they can be drawn full length.
+        if (d.kind === 'wedge') return opts.wedges ? `${pl}<wedge type="${d.wedge}" number="${(gi % 16) + 1}"/></direction-type>${staffEl}</direction>` : '';
         if (d.kind === 'dyn') return `${pl}<dynamics><${d.text}/></dynamics></direction-type>${staffEl}</direction>`;
         return `${pl}<words>${esc(d.text)}</words></direction-type>${staffEl}</direction>`;
       };
@@ -3432,6 +3550,9 @@ PS.toMusicXML = function (score, meta, opts = {}) {
           else dirs.splice(at + 1, 0, ...side); } }
       // segno, coda and D.S./D.C. text steer the whole band: written once, in the first part, and drawn over whichever part is shown
       if (gi > 0 || si > 0) for (let k = dirs.length - 1; k >= 0; k--) if (dirs[k].kind === 'jump' || dirs[k].kind === 'segno' || dirs[k].kind === 'coda') dirs.splice(k, 1);
+      // a hairpin ends on the last note it reaches: the end mark is written just before that note, where notation programs expect it
+      dirs.forEach((d, k) => { if (d.kind === 'wedge' && d.wedge === 'stop') { const under = (m.voices[0] || []).filter(e => e.x != null && e.x < d.x); if (under.length) dirs[k] = Object.assign({}, d, { x: Math.min(d.x, under[under.length - 1].x - 0.01) }); } });
+      dirs.sort((p, q) => p.x - q.x);
       const flushDirs = upTo => { while (dirs.length && dirs[0].x <= upTo) x += dirXml(dirs.shift()); };
       if (si === 0 && (m0.repeatFwd || m0.endStart)) x += `<barline location="left">${m0.repeatFwd ? '<bar-style>heavy-light</bar-style>' : ''}${m0.endStart ? `<ending number="${m0.endStart.join(',')}" type="start"/>` : ''}${m0.repeatFwd ? '<repeat direction="forward"/>' : ''}</barline>`;
       if (m.flag && opts.markDoubtful) x += '<direction placement="above"><direction-type><words font-weight="bold">? check</words></direction-type></direction>';
@@ -3781,6 +3902,40 @@ function xmlSetTransposes(xml, list) {
     if (tr) { const oct = Math.trunc(tr / 12), ch = tr - oct * 12; head += `<transpose><diatonic>${DIA[ch] || 0}</diatonic><chromatic>${ch}</chromatic>${oct ? `<octave-change>${oct}</octave-change>` : ''}</transpose>`; }
     return head + part.slice(cut);
   });
+}
+
+/* The tempo a chart starts at, and a way to set it when the mark was misread or never printed.
+   The number is the one printed on the chart (beats a minute); the playing speed follows it in proportion. */
+function xmlTempoMarks(xml) { // tempo marks in the first bar of each part
+  const out = [], re = /<sound\b[^>]*\btempo="([\d.]+)"[^>]*>/g; let m;
+  while ((m = re.exec(xml))) {
+    const part = xml.lastIndexOf('<part id=', m.index); if (part < 0) continue;
+    const barEnd = xml.lastIndexOf('</measure>', m.index); if (barEnd > part) continue; // past the first bar
+    const s0 = Math.max(xml.lastIndexOf('<direction>', m.index), xml.lastIndexOf('<direction ', m.index)), e0 = xml.indexOf('</direction>', m.index);
+    const inside = s0 > part && e0 >= 0 && xml.indexOf('</direction>', s0) === e0;
+    const a = inside ? s0 : m.index, b = inside ? e0 + 12 : m.index + m[0].length, block = xml.slice(a, b);
+    const pm = /<per-minute>\s*([\d.]+)\s*<\/per-minute>/.exec(block), wd = /<words[^>]*>[^<]*?=\s*(\d{2,3})/.exec(block);
+    out.push({ a, b, block, qpm: +m[1], printed: pm ? +pm[1] : wd ? +wd[1] : +m[1] });
+  }
+  return out;
+}
+function xmlTempo(xml) { const t = xmlTempoMarks(xml)[0]; return t ? Math.round(t.printed) : null; }
+function xmlSetTempo(xml, bpm) {
+  bpm = Math.round(+bpm); if (!(bpm >= 30 && bpm <= 320)) return xml;
+  const marks = xmlTempoMarks(xml);
+  if (!marks.length) { // no mark at all: put one at the top of the first part
+    const part = xml.indexOf('<part id='); if (part < 0) return xml;
+    const bar = xml.indexOf('<measure', part), open = xml.indexOf('>', bar) + 1, barEnd = xml.indexOf('</measure>', open); if (bar < 0 || barEnd < 0) return xml;
+    const attrs = xml.indexOf('</attributes>', open), note = xml.indexOf('<note', open);
+    const at = attrs >= 0 && attrs < barEnd && (note < 0 || attrs < note) ? attrs + 13 : open;
+    return xml.slice(0, at) + `<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${bpm}</per-minute></metronome></direction-type><sound tempo="${bpm}"/></direction>` + xml.slice(at);
+  }
+  for (const t of marks.reverse()) { // last first, so the earlier positions stay true
+    const q = Math.round((t.qpm * bpm / (t.printed || t.qpm)) * 100) / 100;
+    const block = t.block.replace(/(<per-minute>\s*)[\d.]+(\s*<\/per-minute>)/, '$1' + bpm + '$2').replace(/(<words[^>]*>[^<]*?=\s*)\d{2,3}/, '$1' + bpm).replace(/(<sound\b[^>]*\btempo=")[\d.]+"/, '$1' + q + '"');
+    xml = xml.slice(0, t.a) + block + xml.slice(t.b);
+  }
+  return xml;
 }
 
 /* ---------- student side ---------- */
@@ -4187,7 +4342,7 @@ const Desk = {
         <div class="review-fields"><label>Title<input data-pend="title" value="${esc(p.title)}" maxlength="120"></label><label>Note to students (optional)<input data-pend="note" value="${esc(p.note)}" maxlength="400" placeholder="Bars 17 to 32 at 80% by Wednesday"></label></div>
         <p class="read-line">Read ${p.opts.length} ${p.opts.length === 1 ? 'part' : 'parts'}, ${bars} bars. ${checks.length ? `<b>${checks.length} ${checks.length === 1 ? 'bar does' : 'bars do'} not add up to the time signature</b> (${checks.slice(0, 14).join(', ')}${checks.length > 14 ? '…' : ''}), so compare ${checks.length === 1 ? 'it' : 'them'} with the printed part after publishing.` : 'Every bar adds up to the time signature.'}</p>
         ${[...new Set(p.sources.flatMap(x => x.warnings || []))].map(w => `<p class="read-line warn">${esc(w)}</p>`).join('')}
-        <p class="read-line">${p.tempo ? `Tempo read from the chart: <b>${p.tempo} beats a minute</b>. ` : 'No tempo mark was found, so it will play at 120 until a student changes it. '}<label class="inline-check"><input type="checkbox" data-pend-check="swing"${p.swing ? ' checked' : ''}> Swing the eighth notes</label></p>
+        <p class="read-line tempo-line"><label class="tempo-field">Tempo <input type="number" inputmode="numeric" data-pend="tempoSet" min="30" max="320" step="1" value="${esc(p.tempoSet != null ? p.tempoSet : (p.tempo || ''))}" placeholder="120"> beats a minute</label> <span class="muted">${p.tempo ? 'Read from the chart as ' + p.tempo + '. Change it here if that is wrong.' : 'No tempo mark was found. Type one, or it plays at 120.'}</span> <label class="inline-check"><input type="checkbox" data-pend-check="swing"${p.swing ? ' checked' : ''}> Swing the eighth notes</label></p>
         ${p.separate ? `<p class="read-line"><b>The parts have different numbers of bars</b> (${p.counts.join(', ')}), so they cannot be lined up as one chart. Each part will be published on its own, without the rest of the band behind it. A part with a different count from the others has probably been misread.</p>` : ''}
         ${this.mapTable(p.rows, p.opts)}
         ${unused.length ? `<p class="read-line">Not given to anyone yet: ${esc(unused.map(o => o.label).join(', '))}.</p>` : ''}
@@ -4202,7 +4357,7 @@ const Desk = {
     };
     const checkOf = c => (c.check && c.check.length ? `${c.check.length} ${c.check.length === 1 ? 'bar' : 'bars'} to check against the print (${c.check.slice(0, 8).join(', ')}${c.check.length > 8 ? '…' : ''})` : '');
     const givenTo = c => sortParts(band.parts.filter(q => c.map && c.map[q.key] != null)).map(q => q.name);
-    const editOf = c => (this.editing === c.id ? `<div class="edit"><div class="review-fields"><label>Title<input data-edit="title" value="${esc(c.title)}" maxlength="120"></label><label>Note to students<input data-edit="note" value="${esc(c.note || '')}" maxlength="400"></label></div>${this.mapTable(this.editRows, c.partNames.map(n => ({ label: n })))}<div class="review-acts"><button type="button" class="btn primary" data-act="edit-save" data-id="${esc(c.id)}">Save</button><button type="button" class="btn" data-act="edit-cancel">Cancel</button><button type="button" class="btn danger" data-act="clear" data-id="${esc(c.id)}">Clear this chart’s results</button></div></div>` : '');
+    const editOf = c => (this.editing === c.id ? `<div class="edit"><div class="review-fields"><label>Title<input data-edit="title" value="${esc(c.title)}" maxlength="120"></label><label>Note to students<input data-edit="note" value="${esc(c.note || '')}" maxlength="400"></label><label class="narrow">Tempo (beats a minute)<input type="number" inputmode="numeric" data-edit="tempo" min="30" max="320" step="1" value="${esc(c.tempo || '')}" placeholder="${c.tempo ? '' : 'as read'}"></label></div>${this.mapTable(this.editRows, c.partNames.map(n => ({ label: n })))}<div class="review-acts"><button type="button" class="btn primary" data-act="edit-save" data-id="${esc(c.id)}">Save</button><button type="button" class="btn" data-act="edit-cancel">Cancel</button><button type="button" class="btn danger" data-act="clear" data-id="${esc(c.id)}">Clear this chart’s results</button></div></div>` : '');
     const acts = c => `<button type="button" class="btn small" data-act="open" data-id="${esc(c.id)}">Open</button><button type="button" class="btn small" data-act="edit" data-id="${esc(c.id)}">Edit</button><button type="button" class="btn small" data-act="archive" data-id="${esc(c.id)}">Archive</button>`;
     const order = sortParts(band.parts).map(q => q.key), rank = c => { if ((c.partNames || []).length > 1) return -1; const ix = Object.keys(c.map || {}).map(k => order.indexOf(k)).filter(i => i >= 0); return ix.length ? Math.min(...ix) : 999; }; // whole-band charts first, then score order
     const song = g => {
@@ -4212,7 +4367,7 @@ const Desk = {
       let inside;
       if (one) {
         const to = givenTo(c0), not = sortParts(band.parts.filter(q => !(c0.map && c0.map[q.key] != null))).map(q => q.name), chk = checkOf(c0);
-        inside = `<div class="song-detail">${c0.note ? `<p><b>Note to students:</b> ${esc(c0.note)}</p>` : ''}<p><b>Parts with this chart:</b> ${to.length ? esc(to.join(', ')) : 'none yet'}</p>${not.length && to.length ? `<p><b>Not in this chart:</b> ${esc(not.join(', '))}</p>` : ''}<p>${c0.bars ? c0.bars + ' bars' : ''}${c0.bars && chk ? ' · ' : ''}${chk}</p>${editOf(c0)}</div>`;
+        inside = `<div class="song-detail">${c0.note ? `<p><b>Note to students:</b> ${esc(c0.note)}</p>` : ''}<p><b>Parts with this chart:</b> ${to.length ? esc(to.join(', ')) : 'none yet'}</p>${not.length && to.length ? `<p><b>Not in this chart:</b> ${esc(not.join(', '))}</p>` : ''}<p>${[c0.bars ? c0.bars + ' bars' : '', c0.tempo ? c0.tempo + ' beats a minute' : '', chk].filter(Boolean).join(' · ')}</p>${editOf(c0)}</div>`;
       } else {
         inside = `<ul class="song-charts">${cs.map(c => { const to = givenTo(c), chk = checkOf(c), lab = chartLabelIn(c, g.title); return `<li class="chart-row sub"><div class="chart-main"><div class="sub-name">${esc(lab)}</div><div class="chart-stat">${[to.length ? (to.join(', ') === lab ? '' : 'For ' + esc(to.join(', '))) : 'Not given to any part', statOf([c]), chk, c.note ? 'Note: ' + esc(c.note) : '', 'added ' + fmtDay(c.added)].filter(Boolean).join(' · ')}</div></div><div class="chart-acts">${acts(c)}</div>${editOf(c)}</li>`; }).join('')}</ul>`;
       }
@@ -4263,14 +4418,16 @@ const Desk = {
     this.busy = true; this.renderBody();
     try {
       let n = 0, last = null;
+      const asked = Math.round(+p.tempoSet), tempo = p.tempoSet != null && p.tempoSet !== '' && asked >= 30 && asked <= 320 ? asked : (p.tempo || null);
       for (let si = 0; si < p.sources.length; si++) {
         const s = p.sources[si], map = {};
         for (const r of rows) { if (r.sel === '') continue; const o = p.opts[+r.sel]; if (o && o.src === si) map[r.key] = o.idx; }
         if (p.separate && !Object.keys(map).length) continue;
         const title = p.separate ? p.title + ' (' + s.partNames.filter(Boolean).join(', ') + ')' : p.title;
         const trs = p.opts.filter(o => o.src === si).sort((x, y) => x.idx - y.idx).map(o => (o.tr !== o.tr0 ? o.tr : null));
-        const xml = trs.some(v => v != null) ? xmlSetTransposes(s.xml, trs) : s.xml;
-        const j = await this.call('dir.chart', { bandId: band.id, parts: n === 0 ? parts : undefined, chart: { title, composer: p.composer, note: p.note, partNames: s.partNames, map, bars: s.bars, check: s.check, swing: !!p.swing }, gz: toBase64(await gzip(xml)) });
+        let xml = trs.some(v => v != null) ? xmlSetTransposes(s.xml, trs) : s.xml;
+        if (tempo && tempo !== p.tempo) xml = xmlSetTempo(xml, tempo);
+        const j = await this.call('dir.chart', { bandId: band.id, parts: n === 0 ? parts : undefined, chart: { title, composer: p.composer, note: p.note, partNames: s.partNames, map, bars: s.bars, check: s.check, swing: !!p.swing, tempo: tempo || 0 }, gz: toBase64(await gzip(xml)) });
         last = j.band; n++;
       }
       this.keep(last); this.pending = null;
@@ -4349,7 +4506,16 @@ const Desk = {
       else if (act === 'open') { const c = band.charts.find(x => x.id === id); if (c) openPiece({ id: 'dc-' + c.id, kind: 'band', director: true, title: c.title, composer: c.composer || '', bandId: band.id, chartId: c.id, xmlIndex: null, partNames: c.partNames }); }
       else if (act === 'edit') { const c = band.charts.find(x => x.id === id); this.openSongs.add(band.id + ':' + songKeyOf(c)); this.editing = id; this.editVals = {}; this.editRows = sortParts(band.parts.map(p => ({ key: p.key, name: p.name, sel: c.map && c.map[p.key] != null ? c.map[p.key] : '' }))); this.renderBody(); }
       else if (act === 'edit-cancel') { this.editing = null; this.renderBody(); }
-      else if (act === 'edit-save') { const map = {}; for (const r of this.editRows) if (r.sel !== '') map[r.key] = +r.sel; this.editing = null; await this.chartChange(id, Object.assign({ map }, this.editVals || {})); toast('Saved.'); }
+      else if (act === 'edit-save') {
+        const map = {}; for (const r of this.editRows) if (r.sel !== '') map[r.key] = +r.sel;
+        const vals = Object.assign({}, this.editVals || {}), c = band.charts.find(x => x.id === id), want = Math.round(+vals.tempo); delete vals.tempo;
+        let extra = null, said = 'Saved.';
+        if (c && want >= 30 && want <= 320 && want !== c.tempo) { // the tempo lives in the music, so the chart is saved again with the new mark
+          try { const xml = xmlSetTempo(await Api.chart({ token: this.token, bandId: band.id, id }), want); extra = { gz: toBase64(await gzip(xml)) }; Object.assign(vals, { tempo: want, partNames: c.partNames, bars: c.bars, check: c.check }); said = 'Saved. The chart now starts at ' + want + ' beats a minute.'; }
+          catch (x) { toast('The tempo could not be changed: ' + x.message, 6000); return; }
+        } else if (this.editVals && this.editVals.tempo && !(want >= 30 && want <= 320)) { toast('Tempo needs to be between 30 and 320.', 5000); return; }
+        this.editing = null; await this.chartChange(id, Object.assign({ map }, vals), extra); toast(said, 5000);
+      }
       else if (act === 'clear') { if (!this.armed(t, 'Press again to clear the results')) return; try { await this.call('dir.clear', { bandId: band.id, id }); await this.load(); toast('Results cleared for that chart.'); } catch (x) { toast(x.message); } this.editing = null; this.render(); }
       else if (act === 'song') { const k = t.dataset.key; if (this.openSongs.has(k)) { this.openSongs.delete(k); if (this.editing) this.editing = null; } else this.openSongs.add(k); this.renderBody(); const b = [...host.querySelectorAll('.song-toggle')].find(x => x.dataset.key === k); if (b) b.focus(); }
       else if (act === 'songs-all') { const keys = groupSongs(band.charts.filter(c => !c.archived)).map(g => band.id + ':' + g.key); if (keys.every(k => this.openSongs.has(k))) { keys.forEach(k => this.openSongs.delete(k)); this.editing = null; } else keys.forEach(k => this.openSongs.add(k)); this.renderBody(); }
@@ -4686,13 +4852,18 @@ function paintMark(exp, res) {
 }
 function applyMix() {
   if (!S.doc) return;
-  const anySolo = S.mix.some(m => m.solo);
+  const anySolo = S.mix.some(m => m.solo), gains = [];
   S.doc.parts.forEach((p, i) => {
     const m = S.mix[i]; let g = m.vol;
     if (m.mute || (anySolo && !m.solo)) g = 0;
     if (!anySolo) { if (i === S.part.index) { if (!S.mine) g = 0; } else if (!S.backing) g = 0; }
-    Sound.setPartGain(i, g);
+    gains.push(g);
   });
+  // A big band behind you adds up: the more parts sounding, the lower each one sits, so the click and your own line stay clear.
+  // Three parts or fewer play at full level; sixteen sit at about 40%. The sliders still move each part within that.
+  const others = gains.filter((g, i) => g > 0.001 && i !== S.part.index).length;
+  S.bandTrim = others > 3 ? Math.max(0.3, Math.sqrt(2.5 / others)) : 1;
+  gains.forEach((g, i) => Sound.setPartGain(i, i === S.part.index || anySolo ? g : g * S.bandTrim));
   if (Sound.clickBus) Sound.clickBus.gain.value = S.clickVol;
 }
 
@@ -4998,6 +5169,7 @@ function mixerHtml() {
     <button type="button" class="mini" data-act="mute" aria-pressed="${S.mix[i].mute}" aria-label="Mute ${esc(p.name)}">M</button><button type="button" class="mini" data-act="solo" aria-pressed="${S.mix[i].solo}" aria-label="Solo ${esc(p.name)}">S</button>
     <input type="range" min="0" max="1" step="0.01" value="${S.mix[i].vol}" aria-label="${esc(p.name)} volume" id="mixVol${i}"></div>`).join('')}</div>
   <div class="card stack"><label for="clickVol"><h3>Click volume</h3></label><input type="range" id="clickVol" min="0" max="1" step="0.01" value="${S.clickVol}">
+  ${S.bandTrim && S.bandTrim < 0.99 ? `<p class="muted small" id="trimNote">With this many parts playing, the band is turned down to ${Math.round(S.bandTrim * 100)}% so the click and your own part cut through. Mute parts and the rest come back up.</p>` : ''}
   <p class="muted small">M mutes a part and S plays it alone. The My part and Band buttons under the music switch your line and the rest of the band on and off.</p></div>`;
 }
 const sw = (id, on, label, hint) => `<label class="switch" for="${id}"><span>${label}${hint ? `<small>${hint}</small>` : ''}</span><input type="checkbox" id="${id}" ${on ? 'checked' : ''}></label>`;

@@ -47,8 +47,9 @@ function parseXmlMeta(xml) {
       });
       me.querySelectorAll('direction-type > words').forEach(w => {
         const t = w.textContent;
-        if (/\bd\.?\s?c\.?\b|da capo/i.test(t)) r.dacapo = true;
-        if (/\bd\.?\s?s\.?\b|dal segno/i.test(t)) r.dalsegno = true;
+        // with the dots, or followed by "al Coda" / "al Fine", or spelt out: two bare letters are more often chord symbols
+        if (/(^|[^a-z])d\.\s?c\.|(^|[^a-z])d\.?\s?c\.?\s+al\b|da capo/i.test(t)) r.dacapo = true;
+        if (/(^|[^a-z])d\.\s?s\.|(^|[^a-z])d\.?\s?s\.?\s+al\b|dal segno/i.test(t)) r.dalsegno = true;
         if (/to coda/i.test(t)) r.tocoda = true;
         else if (/^\s*fine\s*$/i.test(t)) r.fine = true;
       });

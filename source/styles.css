@@ -529,3 +529,8 @@ table.map.wide { max-width: 980px; }
 table.map.wide select { max-width: 340px; }
 .read-line.warn { color: var(--ink); border-left: 3px solid var(--timing); padding-left: 10px; }
 .inline-check { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--ink); margin-left: 6px; }
+
+.tempo-field { font-weight: 650; white-space: nowrap; }
+.tempo-field input, .review-fields label.narrow input { width: 5.5em; }
+.tempo-field input { margin: 0 4px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--ink); font: inherit; }
+.tempo-line .muted { margin: 0 10px 0 6px; }

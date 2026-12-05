@@ -316,13 +316,18 @@ function paintMark(exp, res) {
 }
 function applyMix() {
   if (!S.doc) return;
-  const anySolo = S.mix.some(m => m.solo);
+  const anySolo = S.mix.some(m => m.solo), gains = [];
   S.doc.parts.forEach((p, i) => {
     const m = S.mix[i]; let g = m.vol;
     if (m.mute || (anySolo && !m.solo)) g = 0;
     if (!anySolo) { if (i === S.part.index) { if (!S.mine) g = 0; } else if (!S.backing) g = 0; }
-    Sound.setPartGain(i, g);
+    gains.push(g);
   });
+  // A big band behind you adds up: the more parts sounding, the lower each one sits, so the click and your own line stay clear.
+  // Three parts or fewer play at full level; sixteen sit at about 40%. The sliders still move each part within that.
+  const others = gains.filter((g, i) => g > 0.001 && i !== S.part.index).length;
+  S.bandTrim = others > 3 ? Math.max(0.3, Math.sqrt(2.5 / others)) : 1;
+  gains.forEach((g, i) => Sound.setPartGain(i, i === S.part.index || anySolo ? g : g * S.bandTrim));
   if (Sound.clickBus) Sound.clickBus.gain.value = S.clickVol;
 }
 
@@ -628,6 +633,7 @@ function mixerHtml() {
     <button type="button" class="mini" data-act="mute" aria-pressed="${S.mix[i].mute}" aria-label="Mute ${esc(p.name)}">M</button><button type="button" class="mini" data-act="solo" aria-pressed="${S.mix[i].solo}" aria-label="Solo ${esc(p.name)}">S</button>
     <input type="range" min="0" max="1" step="0.01" value="${S.mix[i].vol}" aria-label="${esc(p.name)} volume" id="mixVol${i}"></div>`).join('')}</div>
   <div class="card stack"><label for="clickVol"><h3>Click volume</h3></label><input type="range" id="clickVol" min="0" max="1" step="0.01" value="${S.clickVol}">
+  ${S.bandTrim && S.bandTrim < 0.99 ? `<p class="muted small" id="trimNote">With this many parts playing, the band is turned down to ${Math.round(S.bandTrim * 100)}% so the click and your own part cut through. Mute parts and the rest come back up.</p>` : ''}
   <p class="muted small">M mutes a part and S plays it alone. The My part and Band buttons under the music switch your line and the rest of the band on and off.</p></div>`;
 }
 const sw = (id, on, label, hint) => `<label class="switch" for="${id}"><span>${label}${hint ? `<small>${hint}</small>` : ''}</span><input type="checkbox" id="${id}" ${on ? 'checked' : ''}></label>`;
