@@ -561,6 +561,17 @@ table.map.wide select { max-width: 340px; }
 .tempo-edit .tempo-field { color: var(--ink); }
 .tempo-edit .tempo-field input { width: 5.5em !important; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--ink); font: inherit; }
 
+.swing-edit { display: grid; gap: 8px; justify-items: start; margin: 4px 0 12px; font-size: 14px; }
+.swing-rows { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+.swing-rows:empty { display: none; }
+.swing-row { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--raised); }
+.swing-row label { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--muted); font-size: 13px; }
+.swing-row input { width: 4.6em !important; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); font: inherit; }
+.swing-row select { width: auto !important; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); font: inherit; }
+.swing-row .x { border: 0; background: none; color: var(--muted); font-size: 18px; line-height: 1; padding: 2px 6px; border-radius: 6px; }
+.swing-row .x:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 8%, transparent); }
+.swing-note { font-size: 13px; }
+
 </style>
 </head>
 <body>
@@ -1707,7 +1718,15 @@ function drumNoteFor(w, x, circle) {
 }
 
 class ScoreDoc {
-  constructor(host) { this.host = host; this.osmd = null; this.swing = false; this.zoom = 1; }
+  constructor(host) { this.host = host; this.osmd = null; this.swing = false; this.swingAt = []; this.swingMap = null; this.zoom = 1; }
+  /* Swing: on or off at the start, then any changes by bar number ([bar, 1 for swung or 0 for straight]). */
+  setSwing(base, changes) {
+    this.swing = !!base; this.swingAt = Array.isArray(changes) ? changes.slice() : []; this.swingMap = null;
+    if (!this.measures || !this.swingAt.length) return;
+    const map = this.measures.map(() => this.swing);
+    for (const [bar, on] of this.swingAt.slice().sort((a, b) => a[0] - b[0])) { const from = this.measures.findIndex(m => m.number >= bar); if (from >= 0) for (let i = from; i < map.length; i++) map[i] = !!on; }
+    this.swingMap = map;
+  }
 
   async load(xml) {
     this.meta = parseXmlMeta(xml);
@@ -1760,6 +1779,7 @@ class ScoreDoc {
     });
     this.readSteps();
     this.order = unrollMeasures(this.meta.repeats, this.measures.length);
+    this.setSwing(this.swing, this.swingAt);
     this.buildTimeline();
   }
 
@@ -1808,7 +1828,8 @@ class ScoreDoc {
   }
 
   warp(rel, m) { // swing: push the off-beat eighth back to two-thirds of the beat
-    if (!this.swing || m.beatType !== 4) return rel;
+    // (in 4/4 and in cut time: the eighths are the same notes in both)
+    if (!(this.swingMap ? this.swingMap[m.mi] : this.swing) || (m.beatType !== 4 && m.beatType !== 2)) return rel;
     const pos = rel * 4, b = Math.floor(pos + 1e-9), f = pos - b, r = 2 / 3;
     const g = f < 0.5 ? f * (r / 0.5) : r + (f - 0.5) * ((1 - r) / 0.5);
     return (b + g) / 4;
@@ -4194,6 +4215,51 @@ function xmlSetTempo(xml, bpm, unit) {
   return xml;
 }
 
+/* Where a chart changes between swung and straight eighths. The printed words say so ("Swing", "Straight 8ths", "Latin", "Funk"):
+   this finds them after the first bar and gives [bar number, 1 for swung or 0 for straight] for each change. The director can
+   replace the list; "Straight mute" and the like are not feel changes and are left alone. */
+const SWING_ON = /\b(swing|swung|shuffle|bounce)\b/i, SWING_NOT = /\b(no|don'?t|not)\s+swing\b|\bstraight\s*(8|eighth|quaver)|\bstr\.?\s*(8|eighth|quaver)|\beven\s*(8|eighth|quaver)|\bstraight\s+(feel|time)\b|^\s*straight\s*$|\b(latin|funk|funky|rock|bossa|samba|mambo|songo|cha[- ]?cha|afro[- ]cuban|half[- ]time rock)\b/i;
+function xmlSwingMarks(xml) {
+  const found = new Map(); // bar number -> 1 or 0, first mark in a bar wins
+  const partRe = /<part id="[^"]*">([\s\S]*?)<\/part>/g; let pm;
+  while ((pm = partRe.exec(xml))) {
+    const barRe = /<measure\b[^>]*\bnumber="([^"]*)"[^>]*>([\s\S]*?)<\/measure>/g; let bm, first = true;
+    while ((bm = barRe.exec(pm[1]))) {
+      if (first) { first = false; continue; } // the feel at the start is the chart's own setting
+      if (bm[2].indexOf('<words') < 0) continue;
+      const no = parseInt(bm[1], 10); if (!(no >= 1) || found.has(no)) continue;
+      const wr = /<words[^>]*>([^<]*)<\/words>/g; let wm;
+      while ((wm = wr.exec(bm[2]))) { const t = wm[1]; if (SWING_NOT.test(t)) { found.set(no, 0); break; } if (SWING_ON.test(t)) { found.set(no, 1); break; } }
+    }
+  }
+  return cleanSwingAt([...found.entries()]);
+}
+function xmlSwingStart(xml) { // the feel named in the first bar, if any: true for swung, false for straight, null when nothing says
+  const partRe = /<part id="[^"]*">\s*(<measure\b[\s\S]*?<\/measure>)/g; let pm;
+  while ((pm = partRe.exec(xml))) { const wr = /<words[^>]*>([^<]*)<\/words>/g; let wm; while ((wm = wr.exec(pm[1]))) { if (SWING_NOT.test(wm[1])) return false; if (SWING_ON.test(wm[1])) return true; } }
+  return null;
+}
+function cleanSwingAt(list, base) { // in bar order, one per bar, and only where the feel really changes
+  const rows = (Array.isArray(list) ? list : []).map(r => [Math.round(+r[0]), +r[1] ? 1 : 0]).filter(r => r[0] >= 1 && r[0] <= 5000).sort((a, b) => a[0] - b[0]);
+  const out = []; let cur = base == null ? null : (base ? 1 : 0);
+  for (const r of rows) { if (out.length && out[out.length - 1][0] === r[0]) { out[out.length - 1] = r; cur = r[1]; continue; } if (cur != null && r[1] === cur) continue; out.push(r); cur = r[1]; }
+  return out.slice(0, 24);
+}
+function swingRows(list) { return (list || []).map(r => swingRowHtml(r[0], r[1])).join(''); }
+function swingRowHtml(bar, on) {
+  return `<span class="swing-row"><label>From bar <input type="number" inputmode="numeric" min="1" max="5000" step="1" value="${bar || ''}" data-swing-bar aria-label="Bar where the feel changes"></label><select data-swing-feel aria-label="Feel from that bar"><option value="1"${on ? ' selected' : ''}>swung</option><option value="0"${on ? '' : ' selected'}>straight</option></select><button type="button" class="x" data-act="swing-del" aria-label="Remove this change">×</button></span>`;
+}
+function swingEditor(kind, on, list, note) { // kind: 'pend' for a chart being published, 'edit' for one already in the library
+  return `<div class="swing-edit" data-swing="${kind}"><label class="inline-check"><input type="checkbox" data-swing-base${on ? ' checked' : ''}> Swing the eighth notes <span class="muted">(from the start)</span></label>
+    <div class="swing-rows">${swingRows(list)}</div><button type="button" class="link" data-act="swing-add">Add a change of feel</button>${note ? `<span class="muted swing-note">${note}</span>` : ''}</div>`;
+}
+function readSwingEditor(root) { // what the director has set: [swing at the start, the changes]
+  const box = root && root.querySelector('.swing-edit'); if (!box) return null;
+  const base = !!box.querySelector('[data-swing-base]').checked;
+  const rows = [...box.querySelectorAll('.swing-row')].map(r => [r.querySelector('[data-swing-bar]').value, r.querySelector('[data-swing-feel]').value === '1' ? 1 : 0]).filter(r => r[0] !== '');
+  return [base, cleanSwingAt(rows, base)];
+}
+
 /* ---------- student side ---------- */
 const Band = {
   joining: null, err: '', busy: false, formOpen: false, paused: false, timer: null,
@@ -4236,7 +4302,7 @@ const Band = {
     Store.save(); this.sync(); this.render();
   },
   entries(m) {
-    return (m.charts || []).map(c => ({ id: 'bc-' + c.id, kind: 'band', title: c.title, composer: c.composer || '', bandId: m.id, bandName: m.name, code: m.code, chartId: c.id, rev: c.rev, partKey: m.partKey, partName: m.partName, xmlIndex: c.map && c.map[m.partKey] != null ? c.map[m.partKey] : null, partNames: c.partNames || [], say: c.note || '', added: c.added, def: { swing: !!c.swing } }));
+    return (m.charts || []).map(c => ({ id: 'bc-' + c.id, kind: 'band', title: c.title, composer: c.composer || '', bandId: m.id, bandName: m.name, code: m.code, chartId: c.id, rev: c.rev, partKey: m.partKey, partName: m.partName, xmlIndex: c.map && c.map[m.partKey] != null ? c.map[m.partKey] : null, partNames: c.partNames || [], say: c.note || '', added: c.added, def: { swing: !!c.swing, swingAt: c.swingAt } }));
   },
   sync() { S.bandLib = this.list().flatMap(m => this.entries(m)); },
 
@@ -4598,7 +4664,8 @@ const Desk = {
         <div class="review-fields"><label>Title<input data-pend="title" value="${esc(p.title)}" maxlength="120"></label><label>Note to students (optional)<input data-pend="note" value="${esc(p.note)}" maxlength="400" placeholder="Bars 17 to 32 at 80% by Wednesday"></label></div>
         <p class="read-line">Read ${p.opts.length} ${p.opts.length === 1 ? 'part' : 'parts'}, ${bars} bars. ${checks.length ? `<b>${checks.length} ${checks.length === 1 ? 'bar does' : 'bars do'} not add up to the time signature</b> (${checks.slice(0, 14).join(', ')}${checks.length > 14 ? '…' : ''}), so compare ${checks.length === 1 ? 'it' : 'them'} with the printed part after publishing.` : 'Every bar adds up to the time signature.'}</p>
         ${[...new Set(p.sources.flatMap(x => x.warnings || []))].map(w => `<p class="read-line warn">${esc(w)}</p>`).join('')}
-        <p class="read-line tempo-line"><span class="tempo-field">Tempo ${tempoPicker('pend', p.tempoUnitSet || p.tempoUnit || 'quarter')} <span class="eq" aria-hidden="true">=</span> <input type="number" inputmode="numeric" data-pend="tempoSet" min="30" max="320" step="1" value="${esc(p.tempoSet != null ? p.tempoSet : (p.tempo || ''))}" placeholder="120" aria-label="Tempo, beats a minute"></span> <span class="muted tempo-read">${p.tempo ? `Read from the chart as ${noteIcon(p.tempoUnit || 'quarter')} = ${p.tempo}. Change the note or the number if that is wrong.` : `No tempo mark was found. Choose the note and type the number, or it plays at ${noteIcon('quarter')} = 120.`}</span> <label class="inline-check"><input type="checkbox" data-pend-check="swing"${p.swing ? ' checked' : ''}> Swing the eighth notes</label></p>
+        <p class="read-line tempo-line"><span class="tempo-field">Tempo ${tempoPicker('pend', p.tempoUnitSet || p.tempoUnit || 'quarter')} <span class="eq" aria-hidden="true">=</span> <input type="number" inputmode="numeric" data-pend="tempoSet" min="30" max="320" step="1" value="${esc(p.tempoSet != null ? p.tempoSet : (p.tempo || ''))}" placeholder="120" aria-label="Tempo, beats a minute"></span> <span class="muted tempo-read">${p.tempo ? `Read from the chart as ${noteIcon(p.tempoUnit || 'quarter')} = ${p.tempo}. Change the note or the number if that is wrong.` : `No tempo mark was found. Choose the note and type the number, or it plays at ${noteIcon('quarter')} = 120.`}</span> </p>
+        ${swingEditor('pend', p.swing, p.swingAt, p.swingRead && p.swingRead.length ? 'The changes listed were read from words printed in the chart.' : '')}
         ${p.separate ? `<p class="read-line"><b>The parts have different numbers of bars</b> (${p.counts.join(', ')}), so they cannot be lined up as one chart. Each part will be published on its own, without the rest of the band behind it. A part with a different count from the others has probably been misread.</p>` : ''}
         ${this.mapTable(p.rows, p.opts)}
         ${unused.length ? `<p class="read-line">Not given to anyone yet: ${esc(unused.map(o => o.label).join(', '))}.</p>` : ''}
@@ -4613,7 +4680,7 @@ const Desk = {
     };
     const checkOf = c => (c.check && c.check.length ? `${c.check.length} ${c.check.length === 1 ? 'bar' : 'bars'} to check against the print (${c.check.slice(0, 8).join(', ')}${c.check.length > 8 ? '…' : ''})` : '');
     const givenTo = c => sortParts(band.parts.filter(q => c.map && c.map[q.key] != null)).map(q => q.name);
-    const editOf = c => (this.editing === c.id ? `<div class="edit"><div class="review-fields"><label>Title<input data-edit="title" value="${esc(c.title)}" maxlength="120"></label><label>Note to students<input data-edit="note" value="${esc(c.note || '')}" maxlength="400"></label><div class="tempo-edit"><span class="lab">Tempo</span><span class="tempo-field">${tempoPicker('edit', c.tempoUnit || '')} <span class="eq" aria-hidden="true">=</span> <input type="number" inputmode="numeric" data-edit="tempo" min="30" max="320" step="1" value="${esc(c.tempo || '')}" placeholder="${c.tempo ? '' : 'as read'}" aria-label="Tempo, beats a minute"></span></div></div>${this.mapTable(this.editRows, c.partNames.map(n => ({ label: n })))}<div class="review-acts"><button type="button" class="btn primary" data-act="edit-save" data-id="${esc(c.id)}">Save</button><button type="button" class="btn" data-act="edit-cancel">Cancel</button><button type="button" class="btn danger" data-act="clear" data-id="${esc(c.id)}">Clear this chart’s results</button></div></div>` : '');
+    const editOf = c => (this.editing === c.id ? `<div class="edit"><div class="review-fields"><label>Title<input data-edit="title" value="${esc(c.title)}" maxlength="120"></label><label>Note to students<input data-edit="note" value="${esc(c.note || '')}" maxlength="400"></label><div class="tempo-edit"><span class="lab">Tempo</span><span class="tempo-field">${tempoPicker('edit', c.tempoUnit || '')} <span class="eq" aria-hidden="true">=</span> <input type="number" inputmode="numeric" data-edit="tempo" min="30" max="320" step="1" value="${esc(c.tempo || '')}" placeholder="${c.tempo ? '' : 'as read'}" aria-label="Tempo, beats a minute"></span></div></div>${swingEditor('edit', !!c.swing, this.editSwing || [], this.editSwingNote || '')}${this.mapTable(this.editRows, c.partNames.map(n => ({ label: n })))}<div class="review-acts"><button type="button" class="btn primary" data-act="edit-save" data-id="${esc(c.id)}">Save</button><button type="button" class="btn" data-act="edit-cancel">Cancel</button><button type="button" class="btn danger" data-act="clear" data-id="${esc(c.id)}">Clear this chart’s results</button></div></div>` : '');
     const acts = c => `<button type="button" class="btn small" data-act="open" data-id="${esc(c.id)}">Open</button><button type="button" class="btn small" data-act="edit" data-id="${esc(c.id)}">Edit</button><button type="button" class="btn small" data-act="archive" data-id="${esc(c.id)}">Archive</button>`;
     const order = sortParts(band.parts).map(q => q.key), rank = c => { if ((c.partNames || []).length > 1) return -1; const ix = Object.keys(c.map || {}).map(k => order.indexOf(k)).filter(i => i >= 0); return ix.length ? Math.min(...ix) : 999; }; // whole-band charts first, then score order
     const song = g => {
@@ -4623,7 +4690,7 @@ const Desk = {
       let inside;
       if (one) {
         const to = givenTo(c0), not = sortParts(band.parts.filter(q => !(c0.map && c0.map[q.key] != null))).map(q => q.name), chk = checkOf(c0);
-        inside = `<div class="song-detail">${c0.note ? `<p><b>Note to students:</b> ${esc(c0.note)}</p>` : ''}<p><b>Parts with this chart:</b> ${to.length ? esc(to.join(', ')) : 'none yet'}</p>${not.length && to.length ? `<p><b>Not in this chart:</b> ${esc(not.join(', '))}</p>` : ''}<p>${[c0.bars ? c0.bars + ' bars' : '', c0.tempo ? noteIcon(c0.tempoUnit || 'quarter') + ' = ' + c0.tempo : '', chk].filter(Boolean).join(' · ')}</p>${editOf(c0)}</div>`;
+        inside = `<div class="song-detail">${c0.note ? `<p><b>Note to students:</b> ${esc(c0.note)}</p>` : ''}<p><b>Parts with this chart:</b> ${to.length ? esc(to.join(', ')) : 'none yet'}</p>${not.length && to.length ? `<p><b>Not in this chart:</b> ${esc(not.join(', '))}</p>` : ''}<p>${[c0.bars ? c0.bars + ' bars' : '', c0.tempo ? noteIcon(c0.tempoUnit || 'quarter') + ' = ' + c0.tempo : '', (c0.swing ? 'swung' : 'straight') + (c0.swingAt && c0.swingAt.length ? ', then ' + c0.swingAt.map(r => (r[1] ? 'swung' : 'straight') + ' from bar ' + r[0]).join(', ') : ''), chk].filter(Boolean).join(' · ')}</p>${editOf(c0)}</div>`;
       } else {
         inside = `<ul class="song-charts">${cs.map(c => { const to = givenTo(c), chk = checkOf(c), lab = chartLabelIn(c, g.title); return `<li class="chart-row sub"><div class="chart-main"><div class="sub-name">${esc(lab)}</div><div class="chart-stat">${[to.length ? (to.join(', ') === lab ? '' : 'For ' + esc(to.join(', '))) : 'Not given to any part', statOf([c]), chk, c.note ? 'Note: ' + esc(c.note) : '', 'added ' + fmtDay(c.added)].filter(Boolean).join(' · ')}</div></div><div class="chart-acts">${acts(c)}</div>${editOf(c)}</li>`; }).join('')}</ul>`;
       }
@@ -4660,6 +4727,7 @@ const Desk = {
     // a part whose name was not on the page takes its transposition from the band part it is given to
     for (const r of rows) { const o = r.sel !== '' ? opts[+r.sel] : null; if (o && !o.tr) { const t = transposeForName(r.name); if (t) o.tr = t; } }
     { const x0 = chart.sources[0] && chart.sources[0].xml, t = x0 && xmlTempoMarks(x0)[0]; if (t) { chart.tempo = Math.round(t.printed); chart.tempoUnit = t.unit; } else { chart.tempo = null; chart.tempoUnit = null; } }
+    { const x0 = chart.sources[0] && chart.sources[0].xml; if (x0 && !chart.swing && xmlSwingStart(x0) === true) chart.swing = true; chart.swingRead = x0 ? cleanSwingAt(xmlSwingMarks(x0), chart.swing) : []; chart.swingAt = chart.swingRead.slice(); }
     this.pending = Object.assign(chart, { opts, rows });
   },
   async drop(files) {
@@ -4671,6 +4739,7 @@ const Desk = {
   },
   async publish() {
     const band = this.band(), p = this.pending; if (!band || !p || this.busy) return;
+    { const sw = readSwingEditor($('.review')); if (sw) { p.swing = sw[0]; p.swingAt = sw[1]; } }
     const rows = p.rows.filter(r => !r.isNew || r.sel !== ''), parts = rows.map(r => ({ key: r.key, name: r.name }));
     this.busy = true; this.renderBody();
     try {
@@ -4685,7 +4754,7 @@ const Desk = {
         const trs = p.opts.filter(o => o.src === si).sort((x, y) => x.idx - y.idx).map(o => (o.tr !== o.tr0 ? o.tr : null));
         let xml = trs.some(v => v != null) ? xmlSetTransposes(s.xml, trs) : s.xml;
         if (tempo && (tempo !== p.tempo || unit !== (p.tempoUnit || 'quarter'))) xml = xmlSetTempo(xml, tempo, unit);
-        const j = await this.call('dir.chart', { bandId: band.id, parts: n === 0 ? parts : undefined, chart: { title, composer: p.composer, note: p.note, partNames: s.partNames, map, bars: s.bars, check: s.check, swing: !!p.swing, tempo: tempo || 0, tempoUnit: tempo ? unit : '' }, gz: toBase64(await gzip(xml)) });
+        const j = await this.call('dir.chart', { bandId: band.id, parts: n === 0 ? parts : undefined, chart: { title, composer: p.composer, note: p.note, partNames: s.partNames, map, bars: s.bars, check: s.check, swing: !!p.swing, swingAt: p.swingAt || [], tempo: tempo || 0, tempoUnit: tempo ? unit : '' }, gz: toBase64(await gzip(xml)) });
         last = j.band; n++;
       }
       this.keep(last); this.pending = null;
@@ -4697,6 +4766,9 @@ const Desk = {
     const band = this.band();
     try { const j = await this.call('dir.chart', Object.assign({ bandId: band.id, chart: Object.assign({ id }, change) }, extra || {})); this.keep(j.band); } catch (e) { toast(e.message, 6000); }
     this.render();
+  },
+  syncSwing() { // keep what the director has set for a chart being published, so a redraw of the review does not lose it
+    const sw = this.pending && readSwingEditor($('.review')); if (sw) { this.pending.swing = sw[0]; this.pending.swingAt = sw[1]; }
   },
   async songChange(ids, change, extra) { // every chart of one song in a single save
     const band = this.band(); this.busy = true;
@@ -4734,6 +4806,7 @@ const Desk = {
       if (t.id === 'deskFile') { const f = [...t.files]; t.value = ''; if (f.length) this.drop(f); }
       else if (t.dataset.dash === 'chart') { Dash.chart = t.value; this.renderBody(); }
       else if (t.dataset.tr != null && this.pending) { const o = this.pending.opts[+t.dataset.tr]; if (o) o.tr = +t.value; this.renderBody(); }
+      if (t.closest('.swing-edit[data-swing="pend"]')) { this.syncSwing(); return; }
       else if (t.dataset.pendCheck && this.pending) this.pending[t.dataset.pendCheck] = t.checked;
       else if (t.dataset.row != null) { const rows = this.editing ? this.editRows : this.pending && this.pending.rows; if (rows) { const r = rows[+t.dataset.row]; r.sel = t.value; if (!this.editing && r.sel !== '') { const o = this.pending.opts[+r.sel]; if (o && !o.tr && !o.tr0) o.tr = transposeForName(r.name); } } if (!this.editing) this.renderBody(); }
     });
@@ -4761,12 +4834,16 @@ const Desk = {
       else if (act === 'choose') $('#deskFile').click();
       else if (act === 'publish') this.publish();
       else if (act === 'discard') { this.pending = null; this.renderBody(); }
-      else if (act === 'open') { const c = band.charts.find(x => x.id === id); if (c) openPiece({ id: 'dc-' + c.id, kind: 'band', director: true, title: c.title, composer: c.composer || '', bandId: band.id, chartId: c.id, xmlIndex: null, partNames: c.partNames }); }
-      else if (act === 'edit') { const c = band.charts.find(x => x.id === id); this.openSongs.add(band.id + ':' + songKeyOf(c)); this.editing = id; this.editVals = {}; this.editRows = sortParts(band.parts.map(p => ({ key: p.key, name: p.name, sel: c.map && c.map[p.key] != null ? c.map[p.key] : '' }))); this.renderBody(); }
+      else if (act === 'open') { const c = band.charts.find(x => x.id === id); if (c) openPiece({ id: 'dc-' + c.id, kind: 'band', director: true, title: c.title, composer: c.composer || '', bandId: band.id, chartId: c.id, xmlIndex: null, partNames: c.partNames, def: { swing: !!c.swing, swingAt: c.swingAt } }); }
+      else if (act === 'edit') { const c = band.charts.find(x => x.id === id); this.openSongs.add(band.id + ':' + songKeyOf(c));
+        this.editSwing = c.swingAt || []; this.editSwingNote = '';
+        if (c.swingAt == null) { try { this.editSwing = cleanSwingAt(xmlSwingMarks(await Api.chart({ token: this.token, bandId: band.id, id })), !!c.swing); if (this.editSwing.length) this.editSwingNote = 'The changes listed were read from words printed in the chart.'; } catch (x) { this.editSwing = []; } }
+        this.editing = id; this.editVals = {}; this.editRows = sortParts(band.parts.map(p => ({ key: p.key, name: p.name, sel: c.map && c.map[p.key] != null ? c.map[p.key] : '' }))); this.renderBody(); }
       else if (act === 'edit-cancel') { this.editing = null; this.renderBody(); }
       else if (act === 'edit-save') {
         const map = {}; for (const r of this.editRows) if (r.sel !== '') map[r.key] = +r.sel;
         const vals = Object.assign({}, this.editVals || {}), c = band.charts.find(x => x.id === id), typed = vals.tempo != null && vals.tempo !== '', want = Math.round(+vals.tempo), unitWant = vals.tempoUnit || null; delete vals.tempo; delete vals.tempoUnit;
+        { const sw = readSwingEditor(t.closest('.edit')); if (sw) { vals.swing = sw[0]; vals.swingAt = sw[1]; } }
         let extra = null, said = 'Saved.';
         if (typed && !(want >= 30 && want <= 320)) { toast('Tempo needs to be between 30 and 320.', 5000); return; }
         if (c && ((typed && want !== c.tempo) || (unitWant && unitWant !== c.tempoUnit))) { // the tempo lives in the music, so the chart is saved again with the new mark
@@ -4784,6 +4861,8 @@ const Desk = {
       else if (act === 'song-archive') { if (this.armed(t, 'Press again to archive them all')) { await this.songChange(t.dataset.ids.split(','), { archived: true }); toast('Archived. They are under the archived charts at the bottom if you need them back.', 6000); } }
       else if (act === 'song-restore') await this.songChange(t.dataset.ids.split(','), { archived: false });
       else if (act === 'song-delete') { if (this.armed(t, 'Press again to delete for good')) await this.songChange(t.dataset.ids.split(','), {}, { remove: true }); }
+      else if (act === 'swing-add') { const box = t.closest('.swing-edit'), rows = box.querySelector('.swing-rows'), base = box.querySelector('[data-swing-base]').checked, last = [...rows.querySelectorAll('[data-swing-feel]')].pop(); rows.insertAdjacentHTML('beforeend', swingRowHtml('', last ? last.value !== '1' : !base)); const inp = rows.lastElementChild.querySelector('input'); if (inp) inp.focus(); }
+      else if (act === 'swing-del') { t.closest('.swing-row').remove(); this.syncSwing(); }
       else if (act === 'tempo-unit') {
         t.parentElement.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === t)));
         if (t.dataset.for === 'pend' && this.pending) this.pending.tempoUnitSet = t.dataset.unit; else (this.editVals || (this.editVals = {})).tempoUnit = t.dataset.unit;
@@ -5053,7 +5132,10 @@ async function openPiece(entry) {
     await new Promise(r => setTimeout(r, 30));
     const ps = Store.piece(entry.id);
     const doc = new ScoreDoc($('#osmdHost'));
-    doc.swing = ps.swing != null ? ps.swing : !!(entry.def && entry.def.swing);
+    // Swing: the player's own switch for this chart if they have used it, else the chart's setting with its changes of feel by bar
+    // (the director's list, or the words printed in the chart when there is no list).
+    if (ps.swing != null) doc.setSwing(ps.swing, []);
+    else { const base = !!(entry.def && entry.def.swing) || (entry.kind !== 'band' && xmlSwingStart(xml) === true); doc.setSwing(base, entry.def && entry.def.swingAt != null ? entry.def.swingAt : cleanSwingAt(xmlSwingMarks(xml), base)); }
     await doc.load(xml);
     if (!doc.events.length) throw new Error('This file has no notes to play.');
     S.doc = doc;
@@ -5455,7 +5537,7 @@ function settingsHtml() {
     <label for="setOffset" class="small">Nudge: <b id="offRead">${s.offsetMs > 0 ? '+' : ''}${s.offsetMs} ms</b></label><input type="range" id="setOffset" min="-150" max="300" step="5" value="${s.offsetMs}">
   </div>
   <div class="card stack"><h3>Playback</h3>
-    ${S.doc ? sw('setSwing', S.doc.swing, 'Swing the eighth notes', 'For jazz charts written in straight eighths.') : ''}
+    ${S.doc ? sw('setSwing', S.doc.swing, 'Swing the eighth notes', S.doc.swingAt && S.doc.swingAt.length ? 'This chart changes feel at bar ' + S.doc.swingAt.map(r => r[0] + ' (' + (r[1] ? 'swung' : 'straight') + ')').join(', ') + '. Using this switch sets the whole chart one way.' : 'For jazz charts written in straight eighths.') : ''}
     ${sw('setSounds', S.settings.sounds !== false, 'Instrument sounds', 'The band plays with recorded saxes, brass, rhythm section and drums. Switch off on a slow connection for simpler sounds.')}
     <label class="field" for="setAuto"><span>Each loop</span><select id="setAuto"><option value="0" ${sel(0, s.autoSpeed)}>stays at the same tempo</option><option value="5" ${sel(5, s.autoSpeed)}>gets 5% faster</option><option value="10" ${sel(10, s.autoSpeed)}>gets 10% faster</option></select></label>
     <label class="field" for="setA4"><span>Tuning A =</span><input type="number" id="setA4" min="430" max="450" step="1" value="${s.a4}" style="width:84px"><span>Hz</span></label>
@@ -5695,7 +5777,7 @@ function bind() {
     else if (t.id === 'setAuto') { s.autoSpeed = +t.value; if (S.tr) S.tr.opts.autoSpeed = s.autoSpeed / 100; }
     else if (t.id === 'setA4') { s.a4 = Math.max(430, Math.min(450, +t.value || 440)); Sound.a4 = s.a4; }
     else if (t.id === 'setSounds') { S.settings.sounds = t.checked; Store.save(); Sound.useSamples = t.checked; if (t.checked && S.doc) Sound.loadFor(S.doc.parts); }
-    else if (t.id === 'setSwing') { if (S.tr.playing) S.tr.pause(); S.doc.swing = t.checked; Store.piece(S.entry.id).swing = t.checked; const pos = S.tr.pos; S.doc.buildTimeline(); S.expected = S.doc.expected(S.part.index); S.marks = new Map(); S.doc.computeLayout(); renderScore(); refreshStrip(); S.tr.seek(Math.min(pos, S.doc.duration - 0.01)); }
+    else if (t.id === 'setSwing') { if (S.tr.playing) S.tr.pause(); S.doc.setSwing(t.checked, []); Store.piece(S.entry.id).swing = t.checked; const pos = S.tr.pos; S.doc.buildTimeline(); S.expected = S.doc.expected(S.part.index); S.marks = new Map(); S.doc.computeLayout(); renderScore(); refreshStrip(); S.tr.seek(Math.min(pos, S.doc.duration - 0.01)); }
     else if (t.id === 'tunerAs') { Tuner.readAs = +t.value; return; }
     else if (t.id === 'tunerRef') { Tuner.ref = +t.value; const d = $('#tunerDrone'); if (d && d.getAttribute('aria-pressed') === 'true') Sound.tone(Tuner.ref, true); return; }
     else if (t.id === 'metroBeats') { Metro.beats = +t.value; $('#beatDots').innerHTML = Array.from({ length: Metro.beats }, () => '<i></i>').join(''); return; }

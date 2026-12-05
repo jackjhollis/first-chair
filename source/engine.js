@@ -119,7 +119,15 @@ function drumNoteFor(w, x, circle) {
 }
 
 class ScoreDoc {
-  constructor(host) { this.host = host; this.osmd = null; this.swing = false; this.zoom = 1; }
+  constructor(host) { this.host = host; this.osmd = null; this.swing = false; this.swingAt = []; this.swingMap = null; this.zoom = 1; }
+  /* Swing: on or off at the start, then any changes by bar number ([bar, 1 for swung or 0 for straight]). */
+  setSwing(base, changes) {
+    this.swing = !!base; this.swingAt = Array.isArray(changes) ? changes.slice() : []; this.swingMap = null;
+    if (!this.measures || !this.swingAt.length) return;
+    const map = this.measures.map(() => this.swing);
+    for (const [bar, on] of this.swingAt.slice().sort((a, b) => a[0] - b[0])) { const from = this.measures.findIndex(m => m.number >= bar); if (from >= 0) for (let i = from; i < map.length; i++) map[i] = !!on; }
+    this.swingMap = map;
+  }
 
   async load(xml) {
     this.meta = parseXmlMeta(xml);
@@ -172,6 +180,7 @@ class ScoreDoc {
     });
     this.readSteps();
     this.order = unrollMeasures(this.meta.repeats, this.measures.length);
+    this.setSwing(this.swing, this.swingAt);
     this.buildTimeline();
   }
 
@@ -220,7 +229,8 @@ class ScoreDoc {
   }
 
   warp(rel, m) { // swing: push the off-beat eighth back to two-thirds of the beat
-    if (!this.swing || m.beatType !== 4) return rel;
+    // (in 4/4 and in cut time: the eighths are the same notes in both)
+    if (!(this.swingMap ? this.swingMap[m.mi] : this.swing) || (m.beatType !== 4 && m.beatType !== 2)) return rel;
     const pos = rel * 4, b = Math.floor(pos + 1e-9), f = pos - b, r = 2 / 3;
     const g = f < 0.5 ? f * (r / 0.5) : r + (f - 0.5) * ((1 - r) / 0.5);
     return (b + g) / 4;

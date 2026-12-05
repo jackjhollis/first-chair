@@ -550,3 +550,14 @@ table.map.wide select { max-width: 340px; }
 .tempo-edit { display: grid; gap: 5px; font-size: 13px; font-weight: 650; color: var(--muted); }
 .tempo-edit .tempo-field { color: var(--ink); }
 .tempo-edit .tempo-field input { width: 5.5em !important; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--ink); font: inherit; }
+
+.swing-edit { display: grid; gap: 8px; justify-items: start; margin: 4px 0 12px; font-size: 14px; }
+.swing-rows { display: flex; flex-wrap: wrap; gap: 8px 14px; }
+.swing-rows:empty { display: none; }
+.swing-row { display: inline-flex; align-items: center; gap: 6px; padding: 4px 6px 4px 10px; border: 1px solid var(--line); border-radius: 9px; background: var(--raised); }
+.swing-row label { display: inline-flex; align-items: center; gap: 6px; font-weight: 600; color: var(--muted); font-size: 13px; }
+.swing-row input { width: 4.6em !important; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); font: inherit; }
+.swing-row select { width: auto !important; padding: 5px 8px; border: 1px solid var(--line); border-radius: 7px; background: var(--surface); color: var(--ink); font: inherit; }
+.swing-row .x { border: 0; background: none; color: var(--muted); font-size: 18px; line-height: 1; padding: 2px 6px; border-radius: 6px; }
+.swing-row .x:hover { color: var(--ink); background: color-mix(in srgb, var(--ink) 8%, transparent); }
+.swing-note { font-size: 13px; }

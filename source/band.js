@@ -229,6 +229,51 @@ function xmlSetTempo(xml, bpm, unit) {
   return xml;
 }
 
+/* Where a chart changes between swung and straight eighths. The printed words say so ("Swing", "Straight 8ths", "Latin", "Funk"):
+   this finds them after the first bar and gives [bar number, 1 for swung or 0 for straight] for each change. The director can
+   replace the list; "Straight mute" and the like are not feel changes and are left alone. */
+const SWING_ON = /\b(swing|swung|shuffle|bounce)\b/i, SWING_NOT = /\b(no|don'?t|not)\s+swing\b|\bstraight\s*(8|eighth|quaver)|\bstr\.?\s*(8|eighth|quaver)|\beven\s*(8|eighth|quaver)|\bstraight\s+(feel|time)\b|^\s*straight\s*$|\b(latin|funk|funky|rock|bossa|samba|mambo|songo|cha[- ]?cha|afro[- ]cuban|half[- ]time rock)\b/i;
+function xmlSwingMarks(xml) {
+  const found = new Map(); // bar number -> 1 or 0, first mark in a bar wins
+  const partRe = /<part id="[^"]*">([\s\S]*?)<\/part>/g; let pm;
+  while ((pm = partRe.exec(xml))) {
+    const barRe = /<measure\b[^>]*\bnumber="([^"]*)"[^>]*>([\s\S]*?)<\/measure>/g; let bm, first = true;
+    while ((bm = barRe.exec(pm[1]))) {
+      if (first) { first = false; continue; } // the feel at the start is the chart's own setting
+      if (bm[2].indexOf('<words') < 0) continue;
+      const no = parseInt(bm[1], 10); if (!(no >= 1) || found.has(no)) continue;
+      const wr = /<words[^>]*>([^<]*)<\/words>/g; let wm;
+      while ((wm = wr.exec(bm[2]))) { const t = wm[1]; if (SWING_NOT.test(t)) { found.set(no, 0); break; } if (SWING_ON.test(t)) { found.set(no, 1); break; } }
+    }
+  }
+  return cleanSwingAt([...found.entries()]);
+}
+function xmlSwingStart(xml) { // the feel named in the first bar, if any: true for swung, false for straight, null when nothing says
+  const partRe = /<part id="[^"]*">\s*(<measure\b[\s\S]*?<\/measure>)/g; let pm;
+  while ((pm = partRe.exec(xml))) { const wr = /<words[^>]*>([^<]*)<\/words>/g; let wm; while ((wm = wr.exec(pm[1]))) { if (SWING_NOT.test(wm[1])) return false; if (SWING_ON.test(wm[1])) return true; } }
+  return null;
+}
+function cleanSwingAt(list, base) { // in bar order, one per bar, and only where the feel really changes
+  const rows = (Array.isArray(list) ? list : []).map(r => [Math.round(+r[0]), +r[1] ? 1 : 0]).filter(r => r[0] >= 1 && r[0] <= 5000).sort((a, b) => a[0] - b[0]);
+  const out = []; let cur = base == null ? null : (base ? 1 : 0);
+  for (const r of rows) { if (out.length && out[out.length - 1][0] === r[0]) { out[out.length - 1] = r; cur = r[1]; continue; } if (cur != null && r[1] === cur) continue; out.push(r); cur = r[1]; }
+  return out.slice(0, 24);
+}
+function swingRows(list) { return (list || []).map(r => swingRowHtml(r[0], r[1])).join(''); }
+function swingRowHtml(bar, on) {
+  return `<span class="swing-row"><label>From bar <input type="number" inputmode="numeric" min="1" max="5000" step="1" value="${bar || ''}" data-swing-bar aria-label="Bar where the feel changes"></label><select data-swing-feel aria-label="Feel from that bar"><option value="1"${on ? ' selected' : ''}>swung</option><option value="0"${on ? '' : ' selected'}>straight</option></select><button type="button" class="x" data-act="swing-del" aria-label="Remove this change">×</button></span>`;
+}
+function swingEditor(kind, on, list, note) { // kind: 'pend' for a chart being published, 'edit' for one already in the library
+  return `<div class="swing-edit" data-swing="${kind}"><label class="inline-check"><input type="checkbox" data-swing-base${on ? ' checked' : ''}> Swing the eighth notes <span class="muted">(from the start)</span></label>
+    <div class="swing-rows">${swingRows(list)}</div><button type="button" class="link" data-act="swing-add">Add a change of feel</button>${note ? `<span class="muted swing-note">${note}</span>` : ''}</div>`;
+}
+function readSwingEditor(root) { // what the director has set: [swing at the start, the changes]
+  const box = root && root.querySelector('.swing-edit'); if (!box) return null;
+  const base = !!box.querySelector('[data-swing-base]').checked;
+  const rows = [...box.querySelectorAll('.swing-row')].map(r => [r.querySelector('[data-swing-bar]').value, r.querySelector('[data-swing-feel]').value === '1' ? 1 : 0]).filter(r => r[0] !== '');
+  return [base, cleanSwingAt(rows, base)];
+}
+
 /* ---------- student side ---------- */
 const Band = {
   joining: null, err: '', busy: false, formOpen: false, paused: false, timer: null,
@@ -271,7 +316,7 @@ const Band = {
     Store.save(); this.sync(); this.render();
   },
   entries(m) {
-    return (m.charts || []).map(c => ({ id: 'bc-' + c.id, kind: 'band', title: c.title, composer: c.composer || '', bandId: m.id, bandName: m.name, code: m.code, chartId: c.id, rev: c.rev, partKey: m.partKey, partName: m.partName, xmlIndex: c.map && c.map[m.partKey] != null ? c.map[m.partKey] : null, partNames: c.partNames || [], say: c.note || '', added: c.added, def: { swing: !!c.swing } }));
+    return (m.charts || []).map(c => ({ id: 'bc-' + c.id, kind: 'band', title: c.title, composer: c.composer || '', bandId: m.id, bandName: m.name, code: m.code, chartId: c.id, rev: c.rev, partKey: m.partKey, partName: m.partName, xmlIndex: c.map && c.map[m.partKey] != null ? c.map[m.partKey] : null, partNames: c.partNames || [], say: c.note || '', added: c.added, def: { swing: !!c.swing, swingAt: c.swingAt } }));
   },
   sync() { S.bandLib = this.list().flatMap(m => this.entries(m)); },
 

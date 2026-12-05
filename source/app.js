@@ -251,7 +251,10 @@ async function openPiece(entry) {
     await new Promise(r => setTimeout(r, 30));
     const ps = Store.piece(entry.id);
     const doc = new ScoreDoc($('#osmdHost'));
-    doc.swing = ps.swing != null ? ps.swing : !!(entry.def && entry.def.swing);
+    // Swing: the player's own switch for this chart if they have used it, else the chart's setting with its changes of feel by bar
+    // (the director's list, or the words printed in the chart when there is no list).
+    if (ps.swing != null) doc.setSwing(ps.swing, []);
+    else { const base = !!(entry.def && entry.def.swing) || (entry.kind !== 'band' && xmlSwingStart(xml) === true); doc.setSwing(base, entry.def && entry.def.swingAt != null ? entry.def.swingAt : cleanSwingAt(xmlSwingMarks(xml), base)); }
     await doc.load(xml);
     if (!doc.events.length) throw new Error('This file has no notes to play.');
     S.doc = doc;
@@ -653,7 +656,7 @@ function settingsHtml() {
     <label for="setOffset" class="small">Nudge: <b id="offRead">${s.offsetMs > 0 ? '+' : ''}${s.offsetMs} ms</b></label><input type="range" id="setOffset" min="-150" max="300" step="5" value="${s.offsetMs}">
   </div>
   <div class="card stack"><h3>Playback</h3>
-    ${S.doc ? sw('setSwing', S.doc.swing, 'Swing the eighth notes', 'For jazz charts written in straight eighths.') : ''}
+    ${S.doc ? sw('setSwing', S.doc.swing, 'Swing the eighth notes', S.doc.swingAt && S.doc.swingAt.length ? 'This chart changes feel at bar ' + S.doc.swingAt.map(r => r[0] + ' (' + (r[1] ? 'swung' : 'straight') + ')').join(', ') + '. Using this switch sets the whole chart one way.' : 'For jazz charts written in straight eighths.') : ''}
     ${sw('setSounds', S.settings.sounds !== false, 'Instrument sounds', 'The band plays with recorded saxes, brass, rhythm section and drums. Switch off on a slow connection for simpler sounds.')}
     <label class="field" for="setAuto"><span>Each loop</span><select id="setAuto"><option value="0" ${sel(0, s.autoSpeed)}>stays at the same tempo</option><option value="5" ${sel(5, s.autoSpeed)}>gets 5% faster</option><option value="10" ${sel(10, s.autoSpeed)}>gets 10% faster</option></select></label>
     <label class="field" for="setA4"><span>Tuning A =</span><input type="number" id="setA4" min="430" max="450" step="1" value="${s.a4}" style="width:84px"><span>Hz</span></label>
@@ -893,7 +896,7 @@ function bind() {
     else if (t.id === 'setAuto') { s.autoSpeed = +t.value; if (S.tr) S.tr.opts.autoSpeed = s.autoSpeed / 100; }
     else if (t.id === 'setA4') { s.a4 = Math.max(430, Math.min(450, +t.value || 440)); Sound.a4 = s.a4; }
     else if (t.id === 'setSounds') { S.settings.sounds = t.checked; Store.save(); Sound.useSamples = t.checked; if (t.checked && S.doc) Sound.loadFor(S.doc.parts); }
-    else if (t.id === 'setSwing') { if (S.tr.playing) S.tr.pause(); S.doc.swing = t.checked; Store.piece(S.entry.id).swing = t.checked; const pos = S.tr.pos; S.doc.buildTimeline(); S.expected = S.doc.expected(S.part.index); S.marks = new Map(); S.doc.computeLayout(); renderScore(); refreshStrip(); S.tr.seek(Math.min(pos, S.doc.duration - 0.01)); }
+    else if (t.id === 'setSwing') { if (S.tr.playing) S.tr.pause(); S.doc.setSwing(t.checked, []); Store.piece(S.entry.id).swing = t.checked; const pos = S.tr.pos; S.doc.buildTimeline(); S.expected = S.doc.expected(S.part.index); S.marks = new Map(); S.doc.computeLayout(); renderScore(); refreshStrip(); S.tr.seek(Math.min(pos, S.doc.duration - 0.01)); }
     else if (t.id === 'tunerAs') { Tuner.readAs = +t.value; return; }
     else if (t.id === 'tunerRef') { Tuner.ref = +t.value; const d = $('#tunerDrone'); if (d && d.getAttribute('aria-pressed') === 'true') Sound.tone(Tuner.ref, true); return; }
     else if (t.id === 'metroBeats') { Metro.beats = +t.value; $('#beatDots').innerHTML = Array.from({ length: Metro.beats }, () => '<i></i>').join(''); return; }

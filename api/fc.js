@@ -43,7 +43,7 @@ async function director(body) {
 }
 
 /* ---------- shapes ---------- */
-const publicChart = c => ({ id: c.id, title: c.title, composer: c.composer, note: c.note, added: c.added, rev: c.rev, partNames: c.partNames, map: c.map, swing: !!c.swing });
+const publicChart = c => ({ id: c.id, title: c.title, composer: c.composer, note: c.note, added: c.added, rev: c.rev, partNames: c.partNames, map: c.map, swing: !!c.swing, swingAt: c.swingAt });
 const publicBand = b => ({ id: b.id, name: b.name, parts: b.parts, charts: b.charts.filter(c => !c.archived).map(publicChart) });
 function cleanParts(list) {
   const out = [], seen = new Set();
@@ -164,6 +164,10 @@ const ops = {
       if (inc.note != null) chart.note = clean(inc.note, 400);
       if (inc.archived != null) chart.archived = !!inc.archived;
       if (inc.swing != null) chart.swing = !!inc.swing;
+      if (inc.swingAt != null) { // changes of feel by bar: [bar, 1 for swung or 0 for straight]
+        const seen = new Set();
+        chart.swingAt = (Array.isArray(inc.swingAt) ? inc.swingAt : []).map(r => [Math.round(+(r && r[0])), r && +r[1] ? 1 : 0]).filter(r => r[0] >= 1 && r[0] <= 5000 && !seen.has(r[0]) && seen.add(r[0])).sort((a, b) => a[0] - b[0]).slice(0, 24);
+      }
       if (inc.tempo != null) { const t = Math.round(+inc.tempo); if (t >= 30 && t <= 320) chart.tempo = t; else delete chart.tempo; }
       if (inc.tempoUnit != null) { if (['half.', 'half', 'quarter.', 'quarter', 'eighth'].includes(inc.tempoUnit)) chart.tempoUnit = inc.tempoUnit; else delete chart.tempoUnit; }
       if (body.gz) {
