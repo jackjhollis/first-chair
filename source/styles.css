@@ -534,3 +534,19 @@ table.map.wide select { max-width: 340px; }
 .tempo-field input, .review-fields label.narrow input { width: 5.5em; }
 .tempo-field input { margin: 0 4px; padding: 5px 8px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--ink); font: inherit; }
 .tempo-line .muted { margin: 0 10px 0 6px; }
+
+.note-icon { display: inline-block; vertical-align: -5px; flex: none; }
+.note-pick { vertical-align: middle; margin: 0 2px 0 6px; }
+.note-pick button { padding: 0 9px; height: 38px; display: inline-grid; place-items: center; }
+.note-pick button + button { border-left: 1px solid var(--line); }
+.note-pick .note-icon { vertical-align: 0; }
+.tempo-field { display: inline-flex; align-items: center; gap: 6px; }
+.tempo-field .eq { font-weight: 700; font-size: 17px; }
+.tempo-field input { width: 5.5em !important; flex: none; }
+.tempo-line .tempo-read { display: block; margin: 6px 0 2px; text-align: left; }
+.tempo-line .inline-check { display: inline-flex; margin-top: 4px; }
+.tempo-read .note-icon { width: 13px; height: 18px; vertical-align: -3px; }
+.song-detail .note-icon { width: 12px; height: 17px; vertical-align: -3px; }
+.tempo-edit { display: grid; gap: 5px; font-size: 13px; font-weight: 650; color: var(--muted); }
+.tempo-edit .tempo-field { color: var(--ink); }
+.tempo-edit .tempo-field input { width: 5.5em !important; padding: 8px 10px; border: 1px solid var(--line); border-radius: 8px; background: var(--raised); color: var(--ink); font: inherit; }

@@ -176,7 +176,16 @@ function xmlSetTransposes(xml, list) {
 }
 
 /* The tempo a chart starts at, and a way to set it when the mark was misread or never printed.
-   The number is the one printed on the chart (beats a minute); the playing speed follows it in proportion. */
+   A tempo is a number and the note it counts: minim = 102 is twice as fast as crotchet = 102. The playing speed is worked out from both. */
+const TEMPO_UNITS = { 'half.': ['half', true, 3, 'dotted minim'], half: ['half', false, 2, 'minim'], 'quarter.': ['quarter', true, 1.5, 'dotted crotchet'], quarter: ['quarter', false, 1, 'crotchet'], eighth: ['eighth', false, 0.5, 'quaver'] };
+const TEMPO_UNIT_ORDER = ['half', 'half.', 'quarter', 'quarter.', 'eighth'];
+function noteIcon(unit) { // a small picture of the note, drawn here so it looks the same on every device
+  const u = TEMPO_UNITS[unit] || TEMPO_UNITS.quarter, open = u[0] === 'half', flag = u[0] === 'eighth';
+  return `<svg class="note-icon" viewBox="0 0 22 30" width="18" height="25" aria-hidden="true"><ellipse cx="7.2" cy="23.6" rx="5.2" ry="3.7" transform="rotate(-22 7.2 23.6)" fill="${open ? 'none' : 'currentColor'}" stroke="currentColor" stroke-width="${open ? 1.7 : 1}"/><path d="M11.9 22.4V3.2" stroke="currentColor" stroke-width="1.5" fill="none"/>${flag ? '<path d="M11.9 3.2c.6 4.2 6.4 5.6 5.2 12.2 .2-4.6-2.6-6-5.2-6.6z" fill="currentColor"/>' : ''}${u[1] ? '<circle cx="18.2" cy="22.6" r="1.8" fill="currentColor"/>' : ''}</svg>`;
+}
+function tempoPicker(attr, unit) { // the note values as pictures; the names are there for screen readers and as tooltips
+  return `<span class="seg note-pick" role="group" aria-label="The note the tempo counts">${TEMPO_UNIT_ORDER.map(k => `<button type="button" data-act="tempo-unit" data-for="${attr}" data-unit="${k}" aria-pressed="${k === unit}" aria-label="${TEMPO_UNITS[k][3]}" title="${TEMPO_UNITS[k][3]}">${noteIcon(k)}</button>`).join('')}</span>`;
+}
 function xmlTempoMarks(xml) { // tempo marks in the first bar of each part
   const out = [], re = /<sound\b[^>]*\btempo="([\d.]+)"[^>]*>/g; let m;
   while ((m = re.exec(xml))) {
@@ -186,24 +195,35 @@ function xmlTempoMarks(xml) { // tempo marks in the first bar of each part
     const inside = s0 > part && e0 >= 0 && xml.indexOf('</direction>', s0) === e0;
     const a = inside ? s0 : m.index, b = inside ? e0 + 12 : m.index + m[0].length, block = xml.slice(a, b);
     const pm = /<per-minute>\s*([\d.]+)\s*<\/per-minute>/.exec(block), wd = /<words[^>]*>[^<]*?=\s*(\d{2,3})/.exec(block);
-    out.push({ a, b, block, qpm: +m[1], printed: pm ? +pm[1] : wd ? +wd[1] : +m[1] });
+    const qpm = +m[1], printed = pm ? +pm[1] : wd ? +wd[1] : qpm, bu = /<beat-unit>\s*([\w]+)\s*<\/beat-unit>/.exec(block);
+    let unit = bu ? bu[1] + (/<beat-unit-dot\s*\/>/.test(block) ? '.' : '') : null;
+    if (!unit || !TEMPO_UNITS[unit]) { const r = printed ? qpm / printed : 1; unit = TEMPO_UNIT_ORDER.find(k => Math.abs(TEMPO_UNITS[k][2] - r) < 0.02) || 'quarter'; }
+    out.push({ a, b, block, qpm, printed, unit });
   }
   return out;
 }
 function xmlTempo(xml) { const t = xmlTempoMarks(xml)[0]; return t ? Math.round(t.printed) : null; }
-function xmlSetTempo(xml, bpm) {
+function xmlTempoUnit(xml) { const t = xmlTempoMarks(xml)[0]; return t ? t.unit : null; }
+function xmlSetTempo(xml, bpm, unit) {
   bpm = Math.round(+bpm); if (!(bpm >= 30 && bpm <= 320)) return xml;
-  const marks = xmlTempoMarks(xml);
+  const marks = xmlTempoMarks(xml), want = TEMPO_UNITS[unit] ? unit : (marks[0] ? marks[0].unit : 'quarter'), U = TEMPO_UNITS[want], q = Math.round(bpm * U[2] * 100) / 100;
+  const metro = `<metronome><beat-unit>${U[0]}</beat-unit>${U[1] ? '<beat-unit-dot/>' : ''}<per-minute>${bpm}</per-minute></metronome>`;
   if (!marks.length) { // no mark at all: put one at the top of the first part
     const part = xml.indexOf('<part id='); if (part < 0) return xml;
     const bar = xml.indexOf('<measure', part), open = xml.indexOf('>', bar) + 1, barEnd = xml.indexOf('</measure>', open); if (bar < 0 || barEnd < 0) return xml;
     const attrs = xml.indexOf('</attributes>', open), note = xml.indexOf('<note', open);
     const at = attrs >= 0 && attrs < barEnd && (note < 0 || attrs < note) ? attrs + 13 : open;
-    return xml.slice(0, at) + `<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${bpm}</per-minute></metronome></direction-type><sound tempo="${bpm}"/></direction>` + xml.slice(at);
+    return xml.slice(0, at) + `<direction placement="above"><direction-type>${metro}</direction-type><sound tempo="${q}"/></direction>` + xml.slice(at);
   }
   for (const t of marks.reverse()) { // last first, so the earlier positions stay true
-    const q = Math.round((t.qpm * bpm / (t.printed || t.qpm)) * 100) / 100;
-    const block = t.block.replace(/(<per-minute>\s*)[\d.]+(\s*<\/per-minute>)/, '$1' + bpm + '$2').replace(/(<words[^>]*>[^<]*?=\s*)\d{2,3}/, '$1' + bpm).replace(/(<sound\b[^>]*\btempo=")[\d.]+"/, '$1' + q + '"');
+    let block = t.block;
+    if (/<metronome\b/.test(block)) block = block.replace(/<metronome\b[\s\S]*?<\/metronome>/, metro);
+    else if (want === 'quarter') block = block.replace(/(<words[^>]*>[^<]*?=\s*)\d{2,3}/, '$1' + bpm);
+    else { // "crotchet = 172  Swing" set as words: the note becomes a proper tempo mark and the rest of the words stay
+      const wd = /<direction-type>\s*<words([^>]*)>([^<]*?)=\s*\d{2,3}([^<]*)<\/words>\s*<\/direction-type>/.exec(block);
+      if (wd) { const rest = wd[3].trim(), staff = (/<staff>\d+<\/staff>/.exec(block) || [''])[0]; block = block.replace(wd[0], `<direction-type>${metro}</direction-type>`) + (rest ? `<direction placement="above"><direction-type><words${wd[1]}>${rest}</words></direction-type>${staff}</direction>` : ''); }
+    }
+    block = block.replace(/(<sound\b[^>]*\btempo=")[\d.]+"/, '$1' + q + '"');
     xml = xml.slice(0, t.a) + block + xml.slice(t.b);
   }
   return xml;

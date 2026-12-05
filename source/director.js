@@ -130,7 +130,7 @@ const Desk = {
         <div class="review-fields"><label>Title<input data-pend="title" value="${esc(p.title)}" maxlength="120"></label><label>Note to students (optional)<input data-pend="note" value="${esc(p.note)}" maxlength="400" placeholder="Bars 17 to 32 at 80% by Wednesday"></label></div>
         <p class="read-line">Read ${p.opts.length} ${p.opts.length === 1 ? 'part' : 'parts'}, ${bars} bars. ${checks.length ? `<b>${checks.length} ${checks.length === 1 ? 'bar does' : 'bars do'} not add up to the time signature</b> (${checks.slice(0, 14).join(', ')}${checks.length > 14 ? '…' : ''}), so compare ${checks.length === 1 ? 'it' : 'them'} with the printed part after publishing.` : 'Every bar adds up to the time signature.'}</p>
         ${[...new Set(p.sources.flatMap(x => x.warnings || []))].map(w => `<p class="read-line warn">${esc(w)}</p>`).join('')}
-        <p class="read-line tempo-line"><label class="tempo-field">Tempo <input type="number" inputmode="numeric" data-pend="tempoSet" min="30" max="320" step="1" value="${esc(p.tempoSet != null ? p.tempoSet : (p.tempo || ''))}" placeholder="120"> beats a minute</label> <span class="muted">${p.tempo ? 'Read from the chart as ' + p.tempo + '. Change it here if that is wrong.' : 'No tempo mark was found. Type one, or it plays at 120.'}</span> <label class="inline-check"><input type="checkbox" data-pend-check="swing"${p.swing ? ' checked' : ''}> Swing the eighth notes</label></p>
+        <p class="read-line tempo-line"><span class="tempo-field">Tempo ${tempoPicker('pend', p.tempoUnitSet || p.tempoUnit || 'quarter')} <span class="eq" aria-hidden="true">=</span> <input type="number" inputmode="numeric" data-pend="tempoSet" min="30" max="320" step="1" value="${esc(p.tempoSet != null ? p.tempoSet : (p.tempo || ''))}" placeholder="120" aria-label="Tempo, beats a minute"></span> <span class="muted tempo-read">${p.tempo ? `Read from the chart as ${noteIcon(p.tempoUnit || 'quarter')} = ${p.tempo}. Change the note or the number if that is wrong.` : `No tempo mark was found. Choose the note and type the number, or it plays at ${noteIcon('quarter')} = 120.`}</span> <label class="inline-check"><input type="checkbox" data-pend-check="swing"${p.swing ? ' checked' : ''}> Swing the eighth notes</label></p>
         ${p.separate ? `<p class="read-line"><b>The parts have different numbers of bars</b> (${p.counts.join(', ')}), so they cannot be lined up as one chart. Each part will be published on its own, without the rest of the band behind it. A part with a different count from the others has probably been misread.</p>` : ''}
         ${this.mapTable(p.rows, p.opts)}
         ${unused.length ? `<p class="read-line">Not given to anyone yet: ${esc(unused.map(o => o.label).join(', '))}.</p>` : ''}
@@ -145,7 +145,7 @@ const Desk = {
     };
     const checkOf = c => (c.check && c.check.length ? `${c.check.length} ${c.check.length === 1 ? 'bar' : 'bars'} to check against the print (${c.check.slice(0, 8).join(', ')}${c.check.length > 8 ? '…' : ''})` : '');
     const givenTo = c => sortParts(band.parts.filter(q => c.map && c.map[q.key] != null)).map(q => q.name);
-    const editOf = c => (this.editing === c.id ? `<div class="edit"><div class="review-fields"><label>Title<input data-edit="title" value="${esc(c.title)}" maxlength="120"></label><label>Note to students<input data-edit="note" value="${esc(c.note || '')}" maxlength="400"></label><label class="narrow">Tempo (beats a minute)<input type="number" inputmode="numeric" data-edit="tempo" min="30" max="320" step="1" value="${esc(c.tempo || '')}" placeholder="${c.tempo ? '' : 'as read'}"></label></div>${this.mapTable(this.editRows, c.partNames.map(n => ({ label: n })))}<div class="review-acts"><button type="button" class="btn primary" data-act="edit-save" data-id="${esc(c.id)}">Save</button><button type="button" class="btn" data-act="edit-cancel">Cancel</button><button type="button" class="btn danger" data-act="clear" data-id="${esc(c.id)}">Clear this chart’s results</button></div></div>` : '');
+    const editOf = c => (this.editing === c.id ? `<div class="edit"><div class="review-fields"><label>Title<input data-edit="title" value="${esc(c.title)}" maxlength="120"></label><label>Note to students<input data-edit="note" value="${esc(c.note || '')}" maxlength="400"></label><div class="tempo-edit"><span class="lab">Tempo</span><span class="tempo-field">${tempoPicker('edit', c.tempoUnit || '')} <span class="eq" aria-hidden="true">=</span> <input type="number" inputmode="numeric" data-edit="tempo" min="30" max="320" step="1" value="${esc(c.tempo || '')}" placeholder="${c.tempo ? '' : 'as read'}" aria-label="Tempo, beats a minute"></span></div></div>${this.mapTable(this.editRows, c.partNames.map(n => ({ label: n })))}<div class="review-acts"><button type="button" class="btn primary" data-act="edit-save" data-id="${esc(c.id)}">Save</button><button type="button" class="btn" data-act="edit-cancel">Cancel</button><button type="button" class="btn danger" data-act="clear" data-id="${esc(c.id)}">Clear this chart’s results</button></div></div>` : '');
     const acts = c => `<button type="button" class="btn small" data-act="open" data-id="${esc(c.id)}">Open</button><button type="button" class="btn small" data-act="edit" data-id="${esc(c.id)}">Edit</button><button type="button" class="btn small" data-act="archive" data-id="${esc(c.id)}">Archive</button>`;
     const order = sortParts(band.parts).map(q => q.key), rank = c => { if ((c.partNames || []).length > 1) return -1; const ix = Object.keys(c.map || {}).map(k => order.indexOf(k)).filter(i => i >= 0); return ix.length ? Math.min(...ix) : 999; }; // whole-band charts first, then score order
     const song = g => {
@@ -155,7 +155,7 @@ const Desk = {
       let inside;
       if (one) {
         const to = givenTo(c0), not = sortParts(band.parts.filter(q => !(c0.map && c0.map[q.key] != null))).map(q => q.name), chk = checkOf(c0);
-        inside = `<div class="song-detail">${c0.note ? `<p><b>Note to students:</b> ${esc(c0.note)}</p>` : ''}<p><b>Parts with this chart:</b> ${to.length ? esc(to.join(', ')) : 'none yet'}</p>${not.length && to.length ? `<p><b>Not in this chart:</b> ${esc(not.join(', '))}</p>` : ''}<p>${[c0.bars ? c0.bars + ' bars' : '', c0.tempo ? c0.tempo + ' beats a minute' : '', chk].filter(Boolean).join(' · ')}</p>${editOf(c0)}</div>`;
+        inside = `<div class="song-detail">${c0.note ? `<p><b>Note to students:</b> ${esc(c0.note)}</p>` : ''}<p><b>Parts with this chart:</b> ${to.length ? esc(to.join(', ')) : 'none yet'}</p>${not.length && to.length ? `<p><b>Not in this chart:</b> ${esc(not.join(', '))}</p>` : ''}<p>${[c0.bars ? c0.bars + ' bars' : '', c0.tempo ? noteIcon(c0.tempoUnit || 'quarter') + ' = ' + c0.tempo : '', chk].filter(Boolean).join(' · ')}</p>${editOf(c0)}</div>`;
       } else {
         inside = `<ul class="song-charts">${cs.map(c => { const to = givenTo(c), chk = checkOf(c), lab = chartLabelIn(c, g.title); return `<li class="chart-row sub"><div class="chart-main"><div class="sub-name">${esc(lab)}</div><div class="chart-stat">${[to.length ? (to.join(', ') === lab ? '' : 'For ' + esc(to.join(', '))) : 'Not given to any part', statOf([c]), chk, c.note ? 'Note: ' + esc(c.note) : '', 'added ' + fmtDay(c.added)].filter(Boolean).join(' · ')}</div></div><div class="chart-acts">${acts(c)}</div>${editOf(c)}</li>`; }).join('')}</ul>`;
       }
@@ -191,6 +191,7 @@ const Desk = {
     const rows = sortParts(band.parts.map(p => ({ key: p.key, name: p.name, isNew: false, sel: am.map[p.key] != null ? am.map[p.key] : '' })).concat(am.added.map(p => ({ key: p.key, name: p.name, isNew: true, sel: am.map[p.key] }))));
     // a part whose name was not on the page takes its transposition from the band part it is given to
     for (const r of rows) { const o = r.sel !== '' ? opts[+r.sel] : null; if (o && !o.tr) { const t = transposeForName(r.name); if (t) o.tr = t; } }
+    { const x0 = chart.sources[0] && chart.sources[0].xml, t = x0 && xmlTempoMarks(x0)[0]; if (t) { chart.tempo = Math.round(t.printed); chart.tempoUnit = t.unit; } else { chart.tempo = null; chart.tempoUnit = null; } }
     this.pending = Object.assign(chart, { opts, rows });
   },
   async drop(files) {
@@ -207,6 +208,7 @@ const Desk = {
     try {
       let n = 0, last = null;
       const asked = Math.round(+p.tempoSet), tempo = p.tempoSet != null && p.tempoSet !== '' && asked >= 30 && asked <= 320 ? asked : (p.tempo || null);
+      const unit = p.tempoUnitSet || p.tempoUnit || 'quarter';
       for (let si = 0; si < p.sources.length; si++) {
         const s = p.sources[si], map = {};
         for (const r of rows) { if (r.sel === '') continue; const o = p.opts[+r.sel]; if (o && o.src === si) map[r.key] = o.idx; }
@@ -214,8 +216,8 @@ const Desk = {
         const title = p.separate ? p.title + ' (' + s.partNames.filter(Boolean).join(', ') + ')' : p.title;
         const trs = p.opts.filter(o => o.src === si).sort((x, y) => x.idx - y.idx).map(o => (o.tr !== o.tr0 ? o.tr : null));
         let xml = trs.some(v => v != null) ? xmlSetTransposes(s.xml, trs) : s.xml;
-        if (tempo && tempo !== p.tempo) xml = xmlSetTempo(xml, tempo);
-        const j = await this.call('dir.chart', { bandId: band.id, parts: n === 0 ? parts : undefined, chart: { title, composer: p.composer, note: p.note, partNames: s.partNames, map, bars: s.bars, check: s.check, swing: !!p.swing, tempo: tempo || 0 }, gz: toBase64(await gzip(xml)) });
+        if (tempo && (tempo !== p.tempo || unit !== (p.tempoUnit || 'quarter'))) xml = xmlSetTempo(xml, tempo, unit);
+        const j = await this.call('dir.chart', { bandId: band.id, parts: n === 0 ? parts : undefined, chart: { title, composer: p.composer, note: p.note, partNames: s.partNames, map, bars: s.bars, check: s.check, swing: !!p.swing, tempo: tempo || 0, tempoUnit: tempo ? unit : '' }, gz: toBase64(await gzip(xml)) });
         last = j.band; n++;
       }
       this.keep(last); this.pending = null;
@@ -296,12 +298,16 @@ const Desk = {
       else if (act === 'edit-cancel') { this.editing = null; this.renderBody(); }
       else if (act === 'edit-save') {
         const map = {}; for (const r of this.editRows) if (r.sel !== '') map[r.key] = +r.sel;
-        const vals = Object.assign({}, this.editVals || {}), c = band.charts.find(x => x.id === id), want = Math.round(+vals.tempo); delete vals.tempo;
+        const vals = Object.assign({}, this.editVals || {}), c = band.charts.find(x => x.id === id), typed = vals.tempo != null && vals.tempo !== '', want = Math.round(+vals.tempo), unitWant = vals.tempoUnit || null; delete vals.tempo; delete vals.tempoUnit;
         let extra = null, said = 'Saved.';
-        if (c && want >= 30 && want <= 320 && want !== c.tempo) { // the tempo lives in the music, so the chart is saved again with the new mark
-          try { const xml = xmlSetTempo(await Api.chart({ token: this.token, bandId: band.id, id }), want); extra = { gz: toBase64(await gzip(xml)) }; Object.assign(vals, { tempo: want, partNames: c.partNames, bars: c.bars, check: c.check }); said = 'Saved. The chart now starts at ' + want + ' beats a minute.'; }
-          catch (x) { toast('The tempo could not be changed: ' + x.message, 6000); return; }
-        } else if (this.editVals && this.editVals.tempo && !(want >= 30 && want <= 320)) { toast('Tempo needs to be between 30 and 320.', 5000); return; }
+        if (typed && !(want >= 30 && want <= 320)) { toast('Tempo needs to be between 30 and 320.', 5000); return; }
+        if (c && ((typed && want !== c.tempo) || (unitWant && unitWant !== c.tempoUnit))) { // the tempo lives in the music, so the chart is saved again with the new mark
+          try {
+            const old = await Api.chart({ token: this.token, bandId: band.id, id }), num = typed ? want : (c.tempo || xmlTempo(old) || 120), unit = unitWant || c.tempoUnit || xmlTempoUnit(old) || 'quarter';
+            extra = { gz: toBase64(await gzip(xmlSetTempo(old, num, unit))) }; Object.assign(vals, { tempo: num, tempoUnit: unit, partNames: c.partNames, bars: c.bars, check: c.check });
+            said = 'Saved. The chart now starts at ' + TEMPO_UNITS[unit][3] + ' = ' + num + '.';
+          } catch (x) { toast('The tempo could not be changed: ' + x.message, 6000); return; }
+        }
         this.editing = null; await this.chartChange(id, Object.assign({ map }, vals), extra); toast(said, 5000);
       }
       else if (act === 'clear') { if (!this.armed(t, 'Press again to clear the results')) return; try { await this.call('dir.clear', { bandId: band.id, id }); await this.load(); toast('Results cleared for that chart.'); } catch (x) { toast(x.message); } this.editing = null; this.render(); }
@@ -310,6 +316,10 @@ const Desk = {
       else if (act === 'song-archive') { if (this.armed(t, 'Press again to archive them all')) { await this.songChange(t.dataset.ids.split(','), { archived: true }); toast('Archived. They are under the archived charts at the bottom if you need them back.', 6000); } }
       else if (act === 'song-restore') await this.songChange(t.dataset.ids.split(','), { archived: false });
       else if (act === 'song-delete') { if (this.armed(t, 'Press again to delete for good')) await this.songChange(t.dataset.ids.split(','), {}, { remove: true }); }
+      else if (act === 'tempo-unit') {
+        t.parentElement.querySelectorAll('button').forEach(b => b.setAttribute('aria-pressed', String(b === t)));
+        if (t.dataset.for === 'pend' && this.pending) this.pending.tempoUnitSet = t.dataset.unit; else (this.editVals || (this.editVals = {})).tempoUnit = t.dataset.unit;
+      }
       else if (act === 'archive') await this.chartChange(id, { archived: true });
       else if (act === 'restore') await this.chartChange(id, { archived: false });
       else if (act === 'delete') { if (this.armed(t, 'Press again to delete for good')) await this.chartChange(id, {}, { remove: true }); }

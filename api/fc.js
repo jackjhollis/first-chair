@@ -165,6 +165,7 @@ const ops = {
       if (inc.archived != null) chart.archived = !!inc.archived;
       if (inc.swing != null) chart.swing = !!inc.swing;
       if (inc.tempo != null) { const t = Math.round(+inc.tempo); if (t >= 30 && t <= 320) chart.tempo = t; else delete chart.tempo; }
+      if (inc.tempoUnit != null) { if (['half.', 'half', 'quarter.', 'quarter', 'eighth'].includes(inc.tempoUnit)) chart.tempoUnit = inc.tempoUnit; else delete chart.tempoUnit; }
       if (body.gz) {
         const buf = Buffer.from(String(body.gz), 'base64');
         if (buf.length < 20 || buf[0] !== 0x1f || buf[1] !== 0x8b) return fail(400, 'The chart did not arrive in one piece. Try again.');
