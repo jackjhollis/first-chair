@@ -1643,6 +1643,7 @@ function parseXmlMeta(xml) {
   return meta;
 }
 
+const GHOST_MARK = '#000001', GHOST_VEL = 0.3; // a ghost note is played well under the notes round it
 /* Play order of bars after following repeats, endings, D.C. and D.S. */
 function unrollMeasures(reps, n) {
   const order = []; let i = 0, start = 0, pass = 1, jumped = false, guard = 0, afterEnd = false;
@@ -1703,7 +1704,9 @@ class ScoreDoc {
     // keep staff spacing on the plain canvas path: the WebGL path mis-measures some systems
     const R = this.osmd.EngravingRules;
     R.AlwaysSetPreferredSkyBottomLineBackendAutomatically = false; R.PreferredSkyBottomLineBatchCalculatorBackend = 0; R.SkyBottomLineWebGLMinMeasures = Infinity;
-    await this.osmd.load(xml);
+    // A ghost note is written with brackets round its notehead. The notation library keeps no record of the brackets, so each such
+    // notehead is also given a colour one step off black: that travels with the note, and marks it for the player and for drawing.
+    await this.osmd.load(xml.replace(/<notehead\b([^>]*)>/g, (m, at) => (/parentheses="yes"/.test(at) && !/color=/.test(at) ? `<notehead${at} color="${GHOST_MARK}">` : m)));
     const sheet = this.osmd.Sheet;
     // The library refuses to fold rests into a multi-bar rest when any part, even a hidden one, has a dynamic or
     // text in that bar. Only what is printed in the part on screen should count.
@@ -1747,16 +1750,24 @@ class ScoreDoc {
   readSteps() {
     const sheet = this.osmd.Sheet, insts = sheet.Instruments, NH = opensheetmusicdisplay.NoteHeadShape;
     const it = sheet.MusicPartManager.getIterator(); it.SkipInvisibleNotes = false;
-    this.steps = this.measures.map(() => []);
+    this.steps = this.measures.map(() => []); this.ghosts = [];
     let guard = 0;
     while (!it.EndReached && guard++ < 200000) {
       const mi = it.CurrentMeasureIndex, m = this.measures[mi];
       if (m) {
-        const entries = [];
+        const entries = [], graces = [];
+        const isGhost = n => String(n.NoteheadColorXml || n.noteheadColorXml || '').toLowerCase().startsWith(GHOST_MARK);
         for (const ve of it.CurrentVoiceEntries || []) {
-          if (ve.IsGrace) continue;
           const pi = insts.indexOf(ve.ParentSourceStaffEntry.ParentStaff.ParentInstrument);
           const part = this.parts[pi]; if (!part) continue;
+          if (ve.IsGrace) { // flams, drags and other grace notes: played just ahead of the note they lean on, never marked
+            for (const n of ve.Notes) {
+              if (n.isRest() || !n.Pitch) continue;
+              const shape = n.Notehead ? n.Notehead.Shape : null, written = n.halfTone + 12;
+              graces.push({ part: pi, midi: part.perc ? drumNoteFor(written, !!NH && (shape === NH.X || shape === NH.CIRCLEX), !!NH && shape === NH.CIRCLEX) : written + part.transpose, ve });
+            }
+            continue;
+          }
           for (const n of ve.Notes) {
             if (n.isRest() || !n.Pitch) continue;
             // slashes and rhythm diamonds tell a player to comp or solo over the changes: nothing to play back or to mark
@@ -1768,10 +1779,13 @@ class ScoreDoc {
               notes = n.NoteTie.Notes.slice(); len = notes.reduce((s, x) => s + x.Length.RealValue, 0);
             }
             const written = n.halfTone + 12;
-            entries.push({ part: pi, written, midi: part.perc ? drumNoteFor(written, !!NH && (shape === NH.X || shape === NH.CIRCLEX), !!NH && shape === NH.CIRCLEX) : written + part.transpose, len, notes });
+            // a roll: strokes across the stem. Tied notes that carry on the roll are part of the same one.
+            const roll = notes.reduce((k, x) => Math.max(k, (x.TremoloInfo && x.TremoloInfo.tremoloStrokes) || x.TremoloStrokes || 0), 0);
+            const ghost = isGhost(n); if (ghost) this.ghosts.push(n);
+            entries.push({ part: pi, written, midi: part.perc ? drumNoteFor(written, !!NH && (shape === NH.X || shape === NH.CIRCLEX), !!NH && shape === NH.CIRCLEX) : written + part.transpose, len, notes, roll, ghost });
           }
         }
-        if (entries.length) this.steps[mi].push({ rel: it.currentTimeStamp.RealValue - m.abs, entries });
+        if (entries.length || graces.length) this.steps[mi].push({ rel: it.currentTimeStamp.RealValue - m.abs, entries, graces });
       }
       it.moveToNext();
     }
@@ -1791,22 +1805,35 @@ class ScoreDoc {
       t = o.t1; return o;
     });
     this.duration = t;
-    const events = [], beats = [];
+    const events = [], beats = [], extras = [];
     for (const o of this.occ) {
       const m = this.measures[o.mi];
       for (const st of this.steps[o.mi]) {
         const a = o.t0 + this.warp(st.rel, m) * o.spw;
         for (const e of st.entries) {
           const b = o.t0 + this.warp(st.rel + e.len, m) * o.spw;
-          events.push({ t: a, dur: Math.max(0.03, b - a), midi: e.midi, written: e.written, part: e.part, occ: o.k, notes: e.notes });
+          events.push({ t: a, dur: Math.max(0.03, b - a), midi: e.midi, written: e.written, part: e.part, occ: o.k, notes: e.notes, vel: e.ghost ? GHOST_VEL : 0.8 });
+          // A roll is played as a run of strokes for as long as the note lasts: three strokes on the stem is a buzz or 32nd-note roll,
+          // two is sixteenths, one is eighths. The spacing follows the tempo but stays between a fast buzz and a slow rattle.
+          if (e.roll) {
+            const unit = o.spw / (e.roll >= 3 ? 32 : e.roll === 2 ? 16 : 8), gap = e.roll >= 3 ? Math.min(0.085, Math.max(0.05, unit)) : Math.max(0.05, unit);
+            for (let t = a + gap; t < b - gap * 0.4; t += gap) extras.push({ t, dur: Math.min(0.2, gap * 1.6), midi: e.midi, part: e.part, vel: this.parts[e.part].perc ? 0.5 : 0.6 });
+          }
+        }
+        // grace notes sit just ahead of the beat: a flam about a thirtieth of a second, a drag or ruff a little wider apart
+        const gs = st.graces || [];
+        if (gs.length) {
+          const groups = new Map(); for (const g of gs) { if (!groups.has(g.ve)) groups.set(g.ve, groups.size); }
+          const byPart = new Map(); for (const g of gs) { const k = g.part; if (!byPart.has(k)) byPart.set(k, []); if (!byPart.get(k).includes(g.ve)) byPart.get(k).push(g.ve); }
+          for (const g of gs) { const order = byPart.get(g.part), n = order.length, i = order.indexOf(g.ve), gap = n > 1 ? 0.045 : 0.032; extras.push({ t: Math.max(0, a - (n - i) * gap), dur: 0.09, midi: g.midi, part: g.part, vel: 0.45 }); }
         }
       }
       const bw = this.beatWhole(m), nominal = m.beats / m.beatType;
       const nb = Math.max(1, Math.round(m.dur / bw)), short = m.dur < nominal - 1e-6;
       for (let i = 0; i < nb; i++) beats.push({ t: o.t1 - (nb - i) * bw * o.spw, accent: i === 0 && !short, occ: o.k });
     }
-    events.sort((x, y) => x.t - y.t || x.part - y.part);
-    this.events = events; this.beats = beats;
+    events.sort((x, y) => x.t - y.t || x.part - y.part); extras.sort((x, y) => x.t - y.t);
+    this.events = events; this.beats = beats; this.extras = extras; // extras are heard but never marked: grace notes and the strokes of a roll
   }
   beatWhole(m) { return m.beatType === 8 && m.beats % 3 === 0 && m.beats > 3 ? 3 / 8 : 1 / m.beatType; }
 
@@ -1861,6 +1888,28 @@ class ScoreDoc {
       if (n > solo.breaks.size + 1) { lines(false); this.osmd.render(); }
     }
     this.computeLayout();
+    this.drawGhosts();
+  }
+
+  /* brackets round ghost notes: the notation library does not draw them, so they are added to the picture after each drawing */
+  drawGhosts() {
+    const svg = this.host.querySelector('svg'); if (!svg || !this.ghosts || !this.ghosts.length) return;
+    svg.querySelectorAll('.fc-ghost').forEach(el => el.remove());
+    const NS = 'http://www.w3.org/2000/svg', box = svg.getBoundingClientRect(), vb = svg.viewBox && svg.viewBox.baseVal, kx = vb && vb.width ? vb.width / box.width : 1, ky = vb && vb.height ? vb.height / box.height : 1;
+    const g = document.createElementNS(NS, 'g'); g.setAttribute('class', 'fc-ghost'); g.setAttribute('fill', 'none'); g.setAttribute('stroke', '#000'); g.setAttribute('stroke-linecap', 'round');
+    for (const n of this.ghosts) {
+      let head = null;
+      try { const gn = this.osmd.rules.GNote(n), el = gn && gn.getSVGGElement ? gn.getSVGGElement() : null; head = el && el.isConnected ? (el.querySelector('.vf-notehead') || el) : null; } catch (e) { head = null; }
+      if (!head) continue;
+      const r = head.getBoundingClientRect(); if (!r.width || !r.height) continue;
+      const x0 = (r.left - box.left) * kx + (vb ? vb.x : 0), x1 = (r.right - box.left) * kx + (vb ? vb.x : 0), cy = (r.top + r.height / 2 - box.top) * ky + (vb ? vb.y : 0);
+      const hh = Math.max(5, Math.min(9, r.height * ky * 0.75)), bow = hh * 0.45, pad = hh * 0.28;
+      const p = document.createElementNS(NS, 'path');
+      p.setAttribute('d', `M ${x0 - pad} ${cy - hh} Q ${x0 - pad - bow} ${cy} ${x0 - pad} ${cy + hh} M ${x1 + pad} ${cy - hh} Q ${x1 + pad + bow} ${cy} ${x1 + pad} ${cy + hh}`);
+      p.setAttribute('stroke-width', String(Math.max(0.9, hh * 0.16)));
+      g.appendChild(p);
+    }
+    svg.appendChild(g);
   }
 
   computeLayout() {
@@ -1984,21 +2033,26 @@ class Transport {
     this.emit('start');
   }
   pushSeg(seg) {
-    const ev = this.doc.events, bt = this.doc.beats;
+    const ev = this.doc.events, bt = this.doc.beats, xv = this.doc.extras || [];
     let i = 0; while (i < ev.length && ev[i].t < seg.scoreT0 - 1e-6) i++;
+    let x = 0; while (x < xv.length && xv[x].t < seg.scoreT0 - 1e-6) x++; seg.xv = x;
     let j = 0; while (j < bt.length && bt[j].t < seg.scoreT0 - 1e-6) j++;
     seg.ev = i; seg.bt = j; seg.audioEnd = seg.audioT0 + (seg.scoreEnd - seg.scoreT0) / seg.rate;
     this.segs.push(seg); if (this.segs.length > 4) this.segs.shift();
     this.emit('segment', seg);
   }
   schedule() {
-    const ctx = Sound.ctx, horizon = ctx.currentTime + 0.2, ev = this.doc.events, bt = this.doc.beats, parts = this.doc.parts;
+    const ctx = Sound.ctx, horizon = ctx.currentTime + 0.2, ev = this.doc.events, bt = this.doc.beats, xv = this.doc.extras || [], parts = this.doc.parts;
     let seg = this.segs[this.segs.length - 1], guard = 0;
     while (seg && guard++ < 8) {
       const toAudio = t => seg.audioT0 + (t - seg.scoreT0) / seg.rate;
       while (seg.ev < ev.length && ev[seg.ev].t < seg.scoreEnd - 1e-6 && toAudio(ev[seg.ev].t) < horizon) {
         const e = ev[seg.ev++];
-        Sound.note(e.part, parts[e.part].timbre, e.midi, Math.max(toAudio(e.t), ctx.currentTime), Math.min(e.dur, seg.scoreEnd - e.t) / seg.rate, 0.8, parts[e.part].instKey);
+        Sound.note(e.part, parts[e.part].timbre, e.midi, Math.max(toAudio(e.t), ctx.currentTime), Math.min(e.dur, seg.scoreEnd - e.t) / seg.rate, e.vel || 0.8, parts[e.part].instKey);
+      }
+      while (seg.xv < xv.length && xv[seg.xv].t < seg.scoreEnd - 1e-6 && toAudio(xv[seg.xv].t) < horizon) {
+        const e = xv[seg.xv++];
+        Sound.note(e.part, parts[e.part].timbre, e.midi, Math.max(toAudio(e.t), ctx.currentTime), Math.min(e.dur, seg.scoreEnd - e.t) / seg.rate, e.vel, parts[e.part].instKey);
       }
       while (seg.bt < bt.length && bt[seg.bt].t < seg.scoreEnd - 1e-6 && toAudio(bt[seg.bt].t) < horizon) {
         const b = bt[seg.bt++];
@@ -2622,6 +2676,31 @@ PS.layoutPage = function (ex, pageNo) {
       st.marks.push({ c: group.length > 1 ? 'repeat2' : 'repeat1', x0, x1, y0: a.bb.y0, y1: a.bb.y0 + a.bb.h, cx: (x0 + x1) / 2, cy: a.bb.y0 + a.bb.h / 2, w: x1 - x0, h: a.bb.h, d: 0 });
     }
   }
+  // Ghost-note brackets: tall thin curves that hug a notehead, one each side.
+  // Roll strokes: one to three short slanted bars across a stem (or over a whole note), often drawn as one shape.
+  for (const st of staves) { st.parens = []; st.trems = []; }
+  { const strokes = [];
+    for (const sh of ex.shapes) {
+      const st = staffAt(sh.bb.cx, sh.bb.cy); if (!st) continue; const sp = st.sp;
+      if (sh.curve) { if (sh.bb.w < 0.6 * sp && sh.bb.h > 1.1 * sp && sh.bb.h < 2.7 * sp) st.parens.push({ x0: sh.bb.x0, x1: sh.bb.x0 + sh.bb.w, y0: sh.bb.y0, y1: sh.bb.y0 + sh.bb.h, cx: sh.bb.cx, cy: sh.bb.cy }); continue; }
+      if (!sh.subs || sh.subs.length > 4 || sh.bb.w < 0.7 * sp || sh.bb.w > 1.9 * sp) continue;
+      for (const q of sh.subs) {
+        if (q.length < 4 || q.length > 5) continue;
+        const xs = q.map(pt => pt[0]), ys = q.map(pt => pt[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+        if (x1 - x0 < 0.7 * sp || x1 - x0 > 1.9 * sp || y1 - y0 < 0.45 * sp || y1 - y0 > 1.5 * sp) continue;
+        const left = q.filter(pt => pt[0] < x0 + 0.1 * sp).map(pt => pt[1]), right = q.filter(pt => pt[0] > x1 - 0.1 * sp).map(pt => pt[1]);
+        if (!left.length || !right.length) continue;
+        const rise = left.reduce((a, b) => a + b, 0) / left.length - right.reduce((a, b) => a + b, 0) / right.length;
+        if (rise < 0.2 * sp) continue; // a roll stroke climbs to the right; a beam stub of this size lies nearly flat
+        if (!strokes.some(o => o.st === st && Math.abs(o.cx - (x0 + x1) / 2) < 0.1 * sp && Math.abs(o.cy - (y0 + y1) / 2) < 0.1 * sp)) strokes.push({ st, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, y0, y1 });
+      }
+    }
+    strokes.sort((a, b) => a.cx - b.cx || a.cy - b.cy);
+    for (const k of strokes) {
+      const g = k.st.trems.find(t => Math.abs(t.cx - k.cx) < 0.3 * k.st.sp && k.y0 < t.y1 + 0.9 * k.st.sp && k.y1 > t.y0 - 0.9 * k.st.sp);
+      if (g) { g.n++; g.y0 = Math.min(g.y0, k.y0); g.y1 = Math.max(g.y1, k.y1); g.cy = (g.y0 + g.y1) / 2; } else k.st.trems.push({ cx: k.cx, cy: k.cy, y0: k.y0, y1: k.y1, n: 1 });
+    }
+  }
   // symbols drawn as filled outlines instead of font characters (some PDF exports do this)
   const outlineMode = musicFonts.size === 0;
   const leftover = [];
@@ -2963,6 +3042,20 @@ PS.readPage = function (pg) {
     for (const r of s.restList) events.push({ x: r.cx, x0: r.x0, x1: r.x1, rest: true, multi: r.multi, c: r.c, q: r.q, dots: columns(r.dotXs), cy: r.cy });
     for (const e of events) e.ticks = Math.round(e.q * Q * (e.dots === 1 ? 1.5 : e.dots === 2 ? 1.75 : e.dots >= 3 ? 1.875 : 1));
     events.sort((a, b) => a.x - b.x);
+    /* ghost notes: a bracket close on each side of the notehead (as shapes, or as the font's own bracket signs) */
+    { const ps = (s.parens || []).concat(s.marks.filter(m => m.c === 'parenL' || m.c === 'parenR').map(m => ({ x0: m.x0, x1: m.x1, y0: m.y0, y1: m.y1 })));
+      if (ps.length) for (const h of s.heads) {
+        const level = q => h.cy > q.y0 - 0.2 * sp && h.cy < q.y1 + 0.2 * sp;
+        const l = ps.some(q => level(q) && q.x1 > h.x0 - 1.1 * sp && q.x1 < h.x0 + 0.3 * sp), r = ps.some(q => level(q) && q.x0 < h.x1 + 1.1 * sp && q.x0 > h.x1 - 0.3 * sp);
+        if (l && r) h.ghost = true;
+      } }
+    /* rolls: strokes across the stem, or over or under a note that has no stem */
+    { const ts = (s.trems || []).concat(s.marks.filter(m => /^tremolo[1-5]$/.test(m.c)).map(m => ({ cx: m.cx, cy: m.cy, y0: m.y0, y1: m.y1, n: +m.c.slice(7) })));
+      for (const t of ts) {
+        let e = events.find(q => !q.rest && q.stem && Math.abs(q.stem.x - t.cx) < 0.45 * sp && t.cy > q.stem.y0 + 0.2 * sp && t.cy < q.stem.y1 - 0.2 * sp);
+        if (!e) e = events.filter(q => !q.rest && !q.stem && Math.abs(q.x - t.cx) < 0.9 * sp && q.heads.some(h => Math.abs(h.cy - t.cy) < 5 * sp)).sort((a, b) => Math.abs(a.x - t.cx) - Math.abs(b.x - t.cx))[0];
+        if (e) e.trem = Math.max(e.trem || 0, Math.min(3, t.n));
+      } }
     /* articulations: each mark goes to the note it is centred over or under */
     const ARTS = { accent: 'accent', tenuto: 'tenuto', marcato: 'strong-accent', staccatissimo: 'staccatissimo', fermata: 'fermata' };
     for (const e of events) if (!e.rest && e.heads.some(h => h.stac)) e.arts = ['staccato'];
@@ -3019,12 +3112,23 @@ PS.solveBar = function (evs, T, digits, sp, opts) {
   const real = evs.filter(e => !e.rest);
   if (real.some(e => !e.small)) for (const e of evs) if (e.small && !e.rest && e.ticks <= Q / 2) e.grace = true;
   const main = evs.filter(e => !e.grace);
+  if (!opts.inner) { // the outermost call hands back the grace notes too, each just before the note it leans on, in that note's voice
+    const res = PS.solveBar(evs, T, digits, sp, Object.assign({}, opts, { inner: 'top' }));
+    const graces = evs.filter(e => e.grace).sort((a, b) => a.x - b.x);
+    for (const g of graces) {
+      let best = null;
+      res.voices.forEach((v, vi) => v.forEach((e, ei) => { if (e.rest || e.grace || e.x <= g.x) return; const d = e.x - g.x + (g.up != null && e.up != null && g.up !== e.up ? 3 * sp : 0); if (!best || d < best.d) best = { d, v, ei, vi }; }));
+      if (!best || best.d > 6 * sp) { g.grace = false; g.dropped = true; continue; }
+      g.t = 0; g.voice = best.vi + 1; best.v.splice(best.ei, 0, g);
+    }
+    return res;
+  }
   if (main.length === 1 && main[0].rest && main[0].c === 'restWhole') { main[0].t = T; main[0].full = true; return { voices: [main], flag: null }; }
   if (!main.length) return { voices: [[]], flag: null, empty: true };
   let total = sum(main);
   // Two voices on one staff (stems up against stems down, as in a drum part): each voice is counted on its own, so a triplet in one
   // is not mixed up with the notes of the other. A note with no stem (a whole note) joins the side that has no stems of its own.
-  if (!opts.inner && total > T) {
+  if (opts.inner === 'top' && total > T) {
     const stemmed = main.filter(e => !e.rest && e.up != null), ups = stemmed.filter(e => e.up), downs = stemmed.filter(e => !e.up), loose = main.filter(e => !e.rest && e.up == null);
     if ((ups.length && downs.length) || (loose.length && stemmed.length)) {
       const byX = (a, b) => a.x - b.x, long = r => !!(r.flag && r.flag.kind === 'long');
@@ -3042,7 +3146,20 @@ PS.solveBar = function (evs, T, digits, sp, opts) {
       }
       if (!long(r1) && !long(r2) && !r1.empty && !r2.empty) {
         const a = r1.voices[0], b = r2.voices[0], s1 = sum(a), s2 = sum(b);
-        if (s1 === T || s2 === T) { a.forEach(e => { e.voice = 1; }); b.forEach(e => { e.voice = 2; }); return { voices: [a, b], flag: s1 === T && s2 === T ? null : { kind: 'voice', got: Math.min(s1, s2), want: T }, assumed: !!(r1.assumed || r2.assumed) }; }
+        if (s1 === T || s2 === T) {
+          a.forEach(e => { e.voice = 1; e.lead = 0; }); b.forEach(e => { e.voice = 2; e.lead = 0; });
+          // A drum voice that leaves its rests out: each of its notes starts with the note of the full voice printed straight above or
+          // below it. The gap before it is written as time to skip, so the kick on beat 3 plays on beat 3.
+          let lined = false;
+          if (s1 !== s2) {
+            const full = s1 === T ? a : b, part = s1 === T ? b : a, room = T - sum(part);
+            let at = 0; const on = full.map(e => { const o = { x: e.x, at }; at += e.t; return o; });
+            let pos = 0, ok = true; const leads = [];
+            for (const e of part) { const m = on.filter(o => Math.abs(o.x - e.x) < 1.2 * sp).sort((p, q) => Math.abs(p.x - e.x) - Math.abs(q.x - e.x))[0]; const lead = m && m.at > pos ? m.at - pos : 0; leads.push(lead); pos += lead + e.t; if (!m && !e.rest) ok = false; }
+            if (ok && pos <= T && leads.reduce((x, y) => x + y, 0) <= room) { part.forEach((e, i) => { e.lead = leads[i]; }); lined = true; }
+          }
+          return { voices: [a, b], flag: s1 === T && s2 === T ? null : (lined && opts.perc ? null : { kind: 'voice', got: Math.min(s1, s2), want: T }), assumed: !!(r1.assumed || r2.assumed) };
+        }
       }
       // not two voices after all: start again as one line
       for (const e of evs) { e.t = e.ticks; e.tup = null; e.grace = false; e.voice = 1; }
@@ -3401,7 +3518,7 @@ PS.buildScore = function (pages, opts = {}) {
           if (span.rep && span.rep[k]) { m.voices = [[{ rest: true, full: true, t: T, ticks: T, q: 4, dots: 0 }]]; m.repeatOf = span.repTwo ? 2 : span.rep[k]; }
           else if (repeatBars > 1 || (multi && nParts === 1)) { m.voices = [[{ rest: true, full: true, t: T, ticks: T, q: 4, dots: 0 }]]; m.multi = repeatBars; }
           else {
-            const solved = PS.solveBar(evs.filter(e => !e.multi), T, digits, s.sp, { mid: s.ys[2] });
+            const solved = PS.solveBar(evs.filter(e => !e.multi), T, digits, s.sp, { mid: s.ys[2], perc: part.clef === 'perc' });
             m.voices = solved.voices; m.midClefs = midClefs;
             if (solved.empty) { m.voices = [[{ rest: true, full: true, t: T, ticks: T, q: 4, dots: 0, invented: true }]]; }
             if (solved.assumed) m.flag = { kind: 'assumed', got: T, want: T };
@@ -3661,6 +3778,7 @@ PS.toMusicXML = function (score, meta, opts = {}) {
         let used = 0;
         list.forEach((e, ei) => {
           if (vi === 0) flushDirs(e.x != null ? e.x1 != null ? e.x1 : e.x : Infinity);
+          if (e.lead > 0 && !e.grace) { x += `<forward><duration>${e.lead}</duration></forward>`; used += e.lead; }
           if (e.clefBefore) x += `<attributes>${clefXml(e.clefBefore, nSt > 1 ? si + 1 : 0)}</attributes>`;
           const type = PS.TYPES[e.q] || 'quarter', dots = '<dot/>'.repeat(Math.min(3, e.dots || 0));
           const tm = e.tup ? `<time-modification><actual-notes>${e.tup.actual}</actual-notes><normal-notes>${e.tup.normal}</normal-notes></time-modification>` : '';
@@ -3676,7 +3794,7 @@ PS.toMusicXML = function (score, meta, opts = {}) {
             if (pb || nb) beam = `<beam number="1">${pb && nb ? 'continue' : nb ? 'begin' : 'end'}</beam>`;
           }
           (e.notes || []).forEach((n, ci) => {
-            x += '<note>' + (e.grace ? '<grace/>' : '') + (ci > 0 ? '<chord/>' : '');
+            x += '<note>' + (e.grace ? (e.q <= 0.5 && !e.beamedGrace ? '<grace slash="yes"/>' : '<grace/>') : '') + (ci > 0 ? '<chord/>' : '');
             if (n.perc) x += `<unpitched><display-step>${PS.STEPS[n.step]}</display-step><display-octave>${n.octave}</display-octave></unpitched>`;
             else x += `<pitch><step>${PS.STEPS[n.step]}</step>${n.alter ? `<alter>${n.alter}</alter>` : ''}<octave>${n.octave}</octave></pitch>`;
             if (!e.grace) x += `<duration>${e.t}</duration>`;
@@ -3687,7 +3805,8 @@ PS.toMusicXML = function (score, meta, opts = {}) {
             x += tm;
             const hc = n.head.c;
             if (e.up != null && !e.grace) x += `<stem>${e.up ? 'up' : 'down'}</stem>`;
-            if (/Slash/.test(hc)) x += '<notehead>slash</notehead>'; else if (hc === 'headXCircle') x += '<notehead>circle-x</notehead>'; else if (/^headX/.test(hc)) x += '<notehead>x</notehead>'; else if (/Diamond/.test(hc)) x += '<notehead>diamond</notehead>';
+            const gh = n.head.ghost ? ' parentheses="yes"' : ''; // a ghost note: brackets round the notehead
+            if (/Slash/.test(hc)) x += '<notehead>slash</notehead>'; else if (hc === 'headXCircle') x += `<notehead${gh}>circle-x</notehead>`; else if (/^headX/.test(hc)) x += `<notehead${gh}>x</notehead>`; else if (/Diamond/.test(hc)) x += `<notehead${gh}>diamond</notehead>`; else if (gh) x += `<notehead${gh}>normal</notehead>`;
             x += staffEl;
             if (ci === 0) x += beam;
             let nt = (n.tieStop ? '<tied type="stop"/>' : '') + (n.tieStart ? '<tied type="start"/>' : '') + (ci === 0 ? tupN : '');
@@ -3696,6 +3815,7 @@ PS.toMusicXML = function (score, meta, opts = {}) {
               const ar = (e.arts || []).filter(a => a !== 'fermata');
               if (ar.length) nt += '<articulations>' + [...new Set(ar)].map(a => a === 'strong-accent' ? '<strong-accent type="up"/>' : `<${a}/>`).join('') + '</articulations>';
               if ((e.arts || []).includes('fermata')) nt += '<fermata type="upright"/>';
+              if (e.trem && !e.grace) nt += `<ornaments><tremolo type="single">${e.trem}</tremolo></ornaments>`; // a roll
             }
             if (nt) x += `<notations>${nt}</notations>`;
             x += '</note>';

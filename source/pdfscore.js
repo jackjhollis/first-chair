@@ -422,6 +422,31 @@ PS.layoutPage = function (ex, pageNo) {
       st.marks.push({ c: group.length > 1 ? 'repeat2' : 'repeat1', x0, x1, y0: a.bb.y0, y1: a.bb.y0 + a.bb.h, cx: (x0 + x1) / 2, cy: a.bb.y0 + a.bb.h / 2, w: x1 - x0, h: a.bb.h, d: 0 });
     }
   }
+  // Ghost-note brackets: tall thin curves that hug a notehead, one each side.
+  // Roll strokes: one to three short slanted bars across a stem (or over a whole note), often drawn as one shape.
+  for (const st of staves) { st.parens = []; st.trems = []; }
+  { const strokes = [];
+    for (const sh of ex.shapes) {
+      const st = staffAt(sh.bb.cx, sh.bb.cy); if (!st) continue; const sp = st.sp;
+      if (sh.curve) { if (sh.bb.w < 0.6 * sp && sh.bb.h > 1.1 * sp && sh.bb.h < 2.7 * sp) st.parens.push({ x0: sh.bb.x0, x1: sh.bb.x0 + sh.bb.w, y0: sh.bb.y0, y1: sh.bb.y0 + sh.bb.h, cx: sh.bb.cx, cy: sh.bb.cy }); continue; }
+      if (!sh.subs || sh.subs.length > 4 || sh.bb.w < 0.7 * sp || sh.bb.w > 1.9 * sp) continue;
+      for (const q of sh.subs) {
+        if (q.length < 4 || q.length > 5) continue;
+        const xs = q.map(pt => pt[0]), ys = q.map(pt => pt[1]), x0 = Math.min(...xs), x1 = Math.max(...xs), y0 = Math.min(...ys), y1 = Math.max(...ys);
+        if (x1 - x0 < 0.7 * sp || x1 - x0 > 1.9 * sp || y1 - y0 < 0.45 * sp || y1 - y0 > 1.5 * sp) continue;
+        const left = q.filter(pt => pt[0] < x0 + 0.1 * sp).map(pt => pt[1]), right = q.filter(pt => pt[0] > x1 - 0.1 * sp).map(pt => pt[1]);
+        if (!left.length || !right.length) continue;
+        const rise = left.reduce((a, b) => a + b, 0) / left.length - right.reduce((a, b) => a + b, 0) / right.length;
+        if (rise < 0.2 * sp) continue; // a roll stroke climbs to the right; a beam stub of this size lies nearly flat
+        if (!strokes.some(o => o.st === st && Math.abs(o.cx - (x0 + x1) / 2) < 0.1 * sp && Math.abs(o.cy - (y0 + y1) / 2) < 0.1 * sp)) strokes.push({ st, cx: (x0 + x1) / 2, cy: (y0 + y1) / 2, y0, y1 });
+      }
+    }
+    strokes.sort((a, b) => a.cx - b.cx || a.cy - b.cy);
+    for (const k of strokes) {
+      const g = k.st.trems.find(t => Math.abs(t.cx - k.cx) < 0.3 * k.st.sp && k.y0 < t.y1 + 0.9 * k.st.sp && k.y1 > t.y0 - 0.9 * k.st.sp);
+      if (g) { g.n++; g.y0 = Math.min(g.y0, k.y0); g.y1 = Math.max(g.y1, k.y1); g.cy = (g.y0 + g.y1) / 2; } else k.st.trems.push({ cx: k.cx, cy: k.cy, y0: k.y0, y1: k.y1, n: 1 });
+    }
+  }
   // symbols drawn as filled outlines instead of font characters (some PDF exports do this)
   const outlineMode = musicFonts.size === 0;
   const leftover = [];
@@ -763,6 +788,20 @@ PS.readPage = function (pg) {
     for (const r of s.restList) events.push({ x: r.cx, x0: r.x0, x1: r.x1, rest: true, multi: r.multi, c: r.c, q: r.q, dots: columns(r.dotXs), cy: r.cy });
     for (const e of events) e.ticks = Math.round(e.q * Q * (e.dots === 1 ? 1.5 : e.dots === 2 ? 1.75 : e.dots >= 3 ? 1.875 : 1));
     events.sort((a, b) => a.x - b.x);
+    /* ghost notes: a bracket close on each side of the notehead (as shapes, or as the font's own bracket signs) */
+    { const ps = (s.parens || []).concat(s.marks.filter(m => m.c === 'parenL' || m.c === 'parenR').map(m => ({ x0: m.x0, x1: m.x1, y0: m.y0, y1: m.y1 })));
+      if (ps.length) for (const h of s.heads) {
+        const level = q => h.cy > q.y0 - 0.2 * sp && h.cy < q.y1 + 0.2 * sp;
+        const l = ps.some(q => level(q) && q.x1 > h.x0 - 1.1 * sp && q.x1 < h.x0 + 0.3 * sp), r = ps.some(q => level(q) && q.x0 < h.x1 + 1.1 * sp && q.x0 > h.x1 - 0.3 * sp);
+        if (l && r) h.ghost = true;
+      } }
+    /* rolls: strokes across the stem, or over or under a note that has no stem */
+    { const ts = (s.trems || []).concat(s.marks.filter(m => /^tremolo[1-5]$/.test(m.c)).map(m => ({ cx: m.cx, cy: m.cy, y0: m.y0, y1: m.y1, n: +m.c.slice(7) })));
+      for (const t of ts) {
+        let e = events.find(q => !q.rest && q.stem && Math.abs(q.stem.x - t.cx) < 0.45 * sp && t.cy > q.stem.y0 + 0.2 * sp && t.cy < q.stem.y1 - 0.2 * sp);
+        if (!e) e = events.filter(q => !q.rest && !q.stem && Math.abs(q.x - t.cx) < 0.9 * sp && q.heads.some(h => Math.abs(h.cy - t.cy) < 5 * sp)).sort((a, b) => Math.abs(a.x - t.cx) - Math.abs(b.x - t.cx))[0];
+        if (e) e.trem = Math.max(e.trem || 0, Math.min(3, t.n));
+      } }
     /* articulations: each mark goes to the note it is centred over or under */
     const ARTS = { accent: 'accent', tenuto: 'tenuto', marcato: 'strong-accent', staccatissimo: 'staccatissimo', fermata: 'fermata' };
     for (const e of events) if (!e.rest && e.heads.some(h => h.stac)) e.arts = ['staccato'];
@@ -819,12 +858,23 @@ PS.solveBar = function (evs, T, digits, sp, opts) {
   const real = evs.filter(e => !e.rest);
   if (real.some(e => !e.small)) for (const e of evs) if (e.small && !e.rest && e.ticks <= Q / 2) e.grace = true;
   const main = evs.filter(e => !e.grace);
+  if (!opts.inner) { // the outermost call hands back the grace notes too, each just before the note it leans on, in that note's voice
+    const res = PS.solveBar(evs, T, digits, sp, Object.assign({}, opts, { inner: 'top' }));
+    const graces = evs.filter(e => e.grace).sort((a, b) => a.x - b.x);
+    for (const g of graces) {
+      let best = null;
+      res.voices.forEach((v, vi) => v.forEach((e, ei) => { if (e.rest || e.grace || e.x <= g.x) return; const d = e.x - g.x + (g.up != null && e.up != null && g.up !== e.up ? 3 * sp : 0); if (!best || d < best.d) best = { d, v, ei, vi }; }));
+      if (!best || best.d > 6 * sp) { g.grace = false; g.dropped = true; continue; }
+      g.t = 0; g.voice = best.vi + 1; best.v.splice(best.ei, 0, g);
+    }
+    return res;
+  }
   if (main.length === 1 && main[0].rest && main[0].c === 'restWhole') { main[0].t = T; main[0].full = true; return { voices: [main], flag: null }; }
   if (!main.length) return { voices: [[]], flag: null, empty: true };
   let total = sum(main);
   // Two voices on one staff (stems up against stems down, as in a drum part): each voice is counted on its own, so a triplet in one
   // is not mixed up with the notes of the other. A note with no stem (a whole note) joins the side that has no stems of its own.
-  if (!opts.inner && total > T) {
+  if (opts.inner === 'top' && total > T) {
     const stemmed = main.filter(e => !e.rest && e.up != null), ups = stemmed.filter(e => e.up), downs = stemmed.filter(e => !e.up), loose = main.filter(e => !e.rest && e.up == null);
     if ((ups.length && downs.length) || (loose.length && stemmed.length)) {
       const byX = (a, b) => a.x - b.x, long = r => !!(r.flag && r.flag.kind === 'long');
@@ -842,7 +892,20 @@ PS.solveBar = function (evs, T, digits, sp, opts) {
       }
       if (!long(r1) && !long(r2) && !r1.empty && !r2.empty) {
         const a = r1.voices[0], b = r2.voices[0], s1 = sum(a), s2 = sum(b);
-        if (s1 === T || s2 === T) { a.forEach(e => { e.voice = 1; }); b.forEach(e => { e.voice = 2; }); return { voices: [a, b], flag: s1 === T && s2 === T ? null : { kind: 'voice', got: Math.min(s1, s2), want: T }, assumed: !!(r1.assumed || r2.assumed) }; }
+        if (s1 === T || s2 === T) {
+          a.forEach(e => { e.voice = 1; e.lead = 0; }); b.forEach(e => { e.voice = 2; e.lead = 0; });
+          // A drum voice that leaves its rests out: each of its notes starts with the note of the full voice printed straight above or
+          // below it. The gap before it is written as time to skip, so the kick on beat 3 plays on beat 3.
+          let lined = false;
+          if (s1 !== s2) {
+            const full = s1 === T ? a : b, part = s1 === T ? b : a, room = T - sum(part);
+            let at = 0; const on = full.map(e => { const o = { x: e.x, at }; at += e.t; return o; });
+            let pos = 0, ok = true; const leads = [];
+            for (const e of part) { const m = on.filter(o => Math.abs(o.x - e.x) < 1.2 * sp).sort((p, q) => Math.abs(p.x - e.x) - Math.abs(q.x - e.x))[0]; const lead = m && m.at > pos ? m.at - pos : 0; leads.push(lead); pos += lead + e.t; if (!m && !e.rest) ok = false; }
+            if (ok && pos <= T && leads.reduce((x, y) => x + y, 0) <= room) { part.forEach((e, i) => { e.lead = leads[i]; }); lined = true; }
+          }
+          return { voices: [a, b], flag: s1 === T && s2 === T ? null : (lined && opts.perc ? null : { kind: 'voice', got: Math.min(s1, s2), want: T }), assumed: !!(r1.assumed || r2.assumed) };
+        }
       }
       // not two voices after all: start again as one line
       for (const e of evs) { e.t = e.ticks; e.tup = null; e.grace = false; e.voice = 1; }
@@ -1201,7 +1264,7 @@ PS.buildScore = function (pages, opts = {}) {
           if (span.rep && span.rep[k]) { m.voices = [[{ rest: true, full: true, t: T, ticks: T, q: 4, dots: 0 }]]; m.repeatOf = span.repTwo ? 2 : span.rep[k]; }
           else if (repeatBars > 1 || (multi && nParts === 1)) { m.voices = [[{ rest: true, full: true, t: T, ticks: T, q: 4, dots: 0 }]]; m.multi = repeatBars; }
           else {
-            const solved = PS.solveBar(evs.filter(e => !e.multi), T, digits, s.sp, { mid: s.ys[2] });
+            const solved = PS.solveBar(evs.filter(e => !e.multi), T, digits, s.sp, { mid: s.ys[2], perc: part.clef === 'perc' });
             m.voices = solved.voices; m.midClefs = midClefs;
             if (solved.empty) { m.voices = [[{ rest: true, full: true, t: T, ticks: T, q: 4, dots: 0, invented: true }]]; }
             if (solved.assumed) m.flag = { kind: 'assumed', got: T, want: T };
@@ -1461,6 +1524,7 @@ PS.toMusicXML = function (score, meta, opts = {}) {
         let used = 0;
         list.forEach((e, ei) => {
           if (vi === 0) flushDirs(e.x != null ? e.x1 != null ? e.x1 : e.x : Infinity);
+          if (e.lead > 0 && !e.grace) { x += `<forward><duration>${e.lead}</duration></forward>`; used += e.lead; }
           if (e.clefBefore) x += `<attributes>${clefXml(e.clefBefore, nSt > 1 ? si + 1 : 0)}</attributes>`;
           const type = PS.TYPES[e.q] || 'quarter', dots = '<dot/>'.repeat(Math.min(3, e.dots || 0));
           const tm = e.tup ? `<time-modification><actual-notes>${e.tup.actual}</actual-notes><normal-notes>${e.tup.normal}</normal-notes></time-modification>` : '';
@@ -1476,7 +1540,7 @@ PS.toMusicXML = function (score, meta, opts = {}) {
             if (pb || nb) beam = `<beam number="1">${pb && nb ? 'continue' : nb ? 'begin' : 'end'}</beam>`;
           }
           (e.notes || []).forEach((n, ci) => {
-            x += '<note>' + (e.grace ? '<grace/>' : '') + (ci > 0 ? '<chord/>' : '');
+            x += '<note>' + (e.grace ? (e.q <= 0.5 && !e.beamedGrace ? '<grace slash="yes"/>' : '<grace/>') : '') + (ci > 0 ? '<chord/>' : '');
             if (n.perc) x += `<unpitched><display-step>${PS.STEPS[n.step]}</display-step><display-octave>${n.octave}</display-octave></unpitched>`;
             else x += `<pitch><step>${PS.STEPS[n.step]}</step>${n.alter ? `<alter>${n.alter}</alter>` : ''}<octave>${n.octave}</octave></pitch>`;
             if (!e.grace) x += `<duration>${e.t}</duration>`;
@@ -1487,7 +1551,8 @@ PS.toMusicXML = function (score, meta, opts = {}) {
             x += tm;
             const hc = n.head.c;
             if (e.up != null && !e.grace) x += `<stem>${e.up ? 'up' : 'down'}</stem>`;
-            if (/Slash/.test(hc)) x += '<notehead>slash</notehead>'; else if (hc === 'headXCircle') x += '<notehead>circle-x</notehead>'; else if (/^headX/.test(hc)) x += '<notehead>x</notehead>'; else if (/Diamond/.test(hc)) x += '<notehead>diamond</notehead>';
+            const gh = n.head.ghost ? ' parentheses="yes"' : ''; // a ghost note: brackets round the notehead
+            if (/Slash/.test(hc)) x += '<notehead>slash</notehead>'; else if (hc === 'headXCircle') x += `<notehead${gh}>circle-x</notehead>`; else if (/^headX/.test(hc)) x += `<notehead${gh}>x</notehead>`; else if (/Diamond/.test(hc)) x += `<notehead${gh}>diamond</notehead>`; else if (gh) x += `<notehead${gh}>normal</notehead>`;
             x += staffEl;
             if (ci === 0) x += beam;
             let nt = (n.tieStop ? '<tied type="stop"/>' : '') + (n.tieStart ? '<tied type="start"/>' : '') + (ci === 0 ? tupN : '');
@@ -1496,6 +1561,7 @@ PS.toMusicXML = function (score, meta, opts = {}) {
               const ar = (e.arts || []).filter(a => a !== 'fermata');
               if (ar.length) nt += '<articulations>' + [...new Set(ar)].map(a => a === 'strong-accent' ? '<strong-accent type="up"/>' : `<${a}/>`).join('') + '</articulations>';
               if ((e.arts || []).includes('fermata')) nt += '<fermata type="upright"/>';
+              if (e.trem && !e.grace) nt += `<ornaments><tremolo type="single">${e.trem}</tremolo></ornaments>`; // a roll
             }
             if (nt) x += `<notations>${nt}</notations>`;
             x += '</note>';
