@@ -147,7 +147,10 @@ function pdfEntry(score, meta, id) { // a piece read out of one or more PDFs
   const names = score.parts.map((p, i) => meta.partNames[i] || (score.parts.length === 1 ? 'Part' : 'Part ' + (i + 1)));
   const flags = score.report.flags, bars = [...new Set(flags.map(f => f.bar))].sort((a, b) => a - b);
   const note = '<b>Read from a PDF.</b> ' + (bars.length ? `${bars.length} of ${score.report.bars} bars did not add up to the time signature, so compare ${bars.length === 1 ? 'bar' : 'bars'} ${bars.slice(0, 12).join(', ')}${bars.length > 12 ? '…' : ''} with the printed part.` : `All ${score.report.bars} bars add up to the time signature. If a part sounds a tone out, its instrument name was not on the page: check the part list.`);
-  return { id, kind: 'import', title: meta.title || 'Untitled', composer: meta.composer || '', xml: PS.toMusicXML(score, meta, { names }), partNames: names, added: Date.now(), note, def: { swing: !!meta.swing } };
+  const xml = PS.toMusicXML(score, meta, { names });
+  // a part printed on two staves (piano) is one part in the file, so the list of parts comes from the file itself
+  const partNames = [...xml.slice(0, xml.indexOf('</part-list>')).matchAll(/<part-name>([^<]*)<\/part-name>/g)].map(m => m[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"'));
+  return { id, kind: 'import', title: meta.title || 'Untitled', composer: meta.composer || '', xml, partNames, added: Date.now(), note, def: { swing: !!meta.swing } };
 }
 async function importFiles(files) {
   let opened = null, n = 0; const pdfItems = [];

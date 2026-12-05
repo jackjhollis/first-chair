@@ -1604,7 +1604,7 @@ function parseXmlMeta(xml) {
 
 /* Play order of bars after following repeats, endings, D.C. and D.S. */
 function unrollMeasures(reps, n) {
-  const order = []; let i = 0, start = 0, pass = 1, jumped = false, guard = 0;
+  const order = []; let i = 0, start = 0, pass = 1, jumped = false, guard = 0, afterEnd = false;
   const counts = {};
   const segno = reps.findIndex(r => r && r.segno), coda = reps.findIndex(r => r && r.coda);
   while (i < n && guard++ < 4000) {
@@ -1613,8 +1613,8 @@ function unrollMeasures(reps, n) {
     if (r.endings) {
       const want = jumped ? Math.max(...r.endings, 2) : pass;
       const top = Math.max(...r.endings);
-      if (!(r.endings.includes(want) || (jumped && r.endings.includes(top) && top >= 2))) { i++; continue; }
-    }
+      if (!(r.endings.includes(want) || (jumped && r.endings.includes(top) && top >= 2))) { if (r.backward) afterEnd = true; i++; continue; }
+    } else if (afterEnd) { afterEnd = false; pass = 1; start = i; } // past the last ending: a new section begins here
     order.push(i);
     if (jumped && r.fine) break;
     if (jumped && r.tocoda && coda > i) { i = coda; continue; }
@@ -1630,16 +1630,22 @@ function unrollMeasures(reps, n) {
   return order.length ? order : [...Array(n).keys()];
 }
 
-// A drum-staff note to a General MIDI drum. Notes below middle C are taken to be MIDI drum numbers already.
-function drumNoteFor(w, x) {
+// A drum-staff note to a General MIDI drum, by where it sits on the staff and the shape of its head:
+//   bottom space bass drum, second space floor tom, third space snare, fourth line tom 2, top space tom 1,
+//   cross on the top line ride, cross above the staff closed hi-hat (circled: open hi-hat),
+//   cross below the staff hi-hat pedal, cross on the ledger line above crash.
+// Notes below middle C are taken to be MIDI drum numbers already (drum tracks from MIDI files).
+function drumNoteFor(w, x, circle) {
   if (w < 60) return w;
-  if (w <= 65) return x ? 44 : 36;          // bottom space and below: bass drum (x: hi-hat with the foot)
-  if (w <= 70) return 43;                   // floor tom
-  if (w <= 73) return x ? 37 : 38;          // third space: snare (x: side stick)
-  if (w <= 75) return 47;                   // mid tom
-  if (w <= 77) return x ? 51 : 50;          // top space and line: high tom (x: ride)
-  if (w <= 80) return 42;                   // above the staff: hi-hat
-  return 49;                                // ledger line and up: crash
+  if (w <= 63) return x ? 44 : 36;          // below the staff: hi-hat pedal (a plain note there is a low bass drum)
+  if (w <= 65) return x ? 44 : 36;          // bottom line and space: bass drum
+  if (w <= 70) return 43;                   // second space: floor tom
+  if (w <= 73) return x ? 37 : 38;          // third space: snare (cross: side stick)
+  if (w <= 75) return 47;                   // fourth line: tom 2
+  if (w === 76) return x ? 51 : 50;         // top space: tom 1
+  if (w === 77) return x || circle ? 51 : 50; // top line: ride
+  if (w <= 80) return circle ? 46 : 42;     // above the staff: hi-hat, open when circled
+  return 49;                                // ledger line above and higher: crash
 }
 
 class ScoreDoc {
@@ -1720,7 +1726,7 @@ class ScoreDoc {
               notes = n.NoteTie.Notes.slice(); len = notes.reduce((s, x) => s + x.Length.RealValue, 0);
             }
             const written = n.halfTone + 12;
-            entries.push({ part: pi, written, midi: part.perc ? drumNoteFor(written, !!NH && (shape === NH.X || shape === NH.CIRCLEX)) : written + part.transpose, len, notes });
+            entries.push({ part: pi, written, midi: part.perc ? drumNoteFor(written, !!NH && (shape === NH.X || shape === NH.CIRCLEX), !!NH && shape === NH.CIRCLEX) : written + part.transpose, len, notes });
           }
         }
         if (entries.length) this.steps[mi].push({ rel: it.currentTimeStamp.RealValue - m.abs, entries });
@@ -2401,7 +2407,7 @@ PS.classify = function (key, subs, bb, wSp, hSp) {
    PdfScore part 3 — find the staves, bar lines and symbols on a page,
    and attach each symbol to its staff.
    ============================================================ */
-PS.HEADS = { headBlack: 1, headHalf: 1, headWhole: 1, headDouble: 1, headX: 1, headXHalf: 1, headXWhole: 1, headDiamondBlack: 1, headDiamondHalf: 1, headSlash: 1, headSlashV: 1, headSlashHalf: 1, headSlashWhole: 1 };
+PS.HEADS = { headBlack: 1, headHalf: 1, headWhole: 1, headDouble: 1, headX: 1, headXCircle: 1, headXHalf: 1, headXWhole: 1, headDiamondBlack: 1, headDiamondHalf: 1, headSlash: 1, headSlashV: 1, headSlashHalf: 1, headSlashWhole: 1 };
 PS.RESTS = { restMaxima: 32, restLonga: 16, restDouble: 8, restWhole: 4, restHalf: 2, restQuarter: 1, rest8: 0.5, rest16: 0.25, rest32: 0.125 };
 PS.ACCS = { sharp: 1, flat: -1, natural: 0, dsharp: 2, dflat: -2 };
 
@@ -2523,9 +2529,13 @@ PS.layoutPage = function (ex, pageNo) {
       if (r && r.d < 0.2) place(s, r.c, g.bb, { size: r.size, d: r.d, af: r.af, oy: g.oy, ox: g.ox });
       // hand-drawn fonts draw the open diamond of rhythm notation larger and looser than the standard shapes
       else if (r && r.d < 0.34 && /Diamond|Slash/.test(r.c) && Math.abs(g.bb.cy - mid) < 2.6 * s.sp) place(s, r.c, g.bb, { size: r.size, d: r.d, af: r.af, oy: g.oy, ox: g.ox });
+      // a circled cross (open hi-hat in drum parts): about one notehead square, drawn as a ring with a cross inside
+      else if (r && r.d < 0.36 && /headHalf|headX|headWhole/.test(r.c) && wS > 0.95 && wS < 1.9 && hS > 0.95 && hS < 1.9 && ((ex.outlines.get(g.fk) || {}).subs || []).length >= 4) place(s, 'headXCircle', g.bb, { size: r.size, d: r.d, oy: g.oy, ox: g.ox });
       // a percussion clef: two upright bars, centred on the staff at the start of the line
       else if (hS > 2.4 && hS < 4.6 && wS > 0.5 && wS < 1.8 && Math.abs(g.bb.cy - mid) < 0.7 * s.sp && g.bb.cx < s.x0 + 6 * s.sp) place(s, 'percClef', g.bb, { size: 1, d: 0.19, oy: g.oy, ox: g.ox });
       else if (g.bb.cy > s.top - s.sp && g.bb.cy < s.bot + s.sp && g.bb.h > 0.3 * s.sp) s.unknown++;
+    } else if (r && r.d < 0.16 && (r.c === 'segno' || r.c === 'coda') && g.bb.h > 1.8 * s.sp && g.bb.cy < s.top + s.sp) {
+      place(s, r.c, g.bb, { size: r.size, d: r.d }); // some programs set the segno and coda signs in a text font
     } else if (/^[0-9]$/.test(g.uni || '')) s.digits.push({ c: 'digit', n: +g.uni, x0: g.bb.x0, x1: g.bb.x1, y0: g.bb.y0, y1: g.bb.y1, cx: g.bb.cx, cy: g.bb.cy, w: g.bb.w, h: g.bb.h, text: true });
   }
   // symbols drawn as filled outlines instead of font characters (some PDF exports do this)
@@ -2627,6 +2637,9 @@ PS.layoutPage = function (ex, pageNo) {
   // words
   // ledger lines: short thin horizontal strokes outside the staves
   const ledgers = H.filter(l => l.w < 1.6 && l.x1 - l.x0 > 3 && l.x1 - l.x0 < 30);
+  // long thin lines above a staff that are not staff lines: the brackets of first and second endings
+  { const staffYs = []; for (const st of staves) for (const y of st.ys) staffYs.push([y, st.x0, st.x1]);
+    for (const st of staves) st.hlines = H.filter(l => l.w < 0.45 * st.sp && l.x1 - l.x0 > 3 * st.sp && l.y < st.top - 1.0 * st.sp && l.y > st.top - 9 * st.sp && l.x0 > st.x0 - 2 * st.sp && l.x1 < st.x1 + 2 * st.sp && !staffYs.some(([y, a, b]) => Math.abs(y - l.y) < 0.25 * st.sp && l.x0 > a - 3 && l.x1 < b + 3)); }
   const supported = (h, s) => {
     const p = (s.bot - h.cy) / (s.sp / 2);
     if (p > -1.5 && p < 9.5) return true;
@@ -2970,6 +2983,12 @@ PS.assignWords = function (pg) {
     const hit = nearest(w.x, w.y - w.size * 0.3); if (!hit) return; const s = hit.s, sp = s.sp;
     if (w.y < top - 9 * sp) return;
     let str = w.str;
+    // the number of a first or second ending: under the start of a bracket line, usually with a full stop
+    { const em = /^([1-9])\.?(?:\s*[,&+]\s*([1-9])\.?)?$/.exec(str.trim());
+      if (em && hit.above) {
+        const line = (s.hlines || []).filter(l => l.y < w.y + 0.6 * sp && l.y > w.y - 4.5 * sp && l.x0 < w.x + 1.0 * sp && l.x0 > w.x - 4 * sp && l.x1 > w.x + 2 * sp).sort((a, b) => b.y - a.y)[0];
+        if (line || /\./.test(str)) { s.dirs.push({ kind: 'ending', x: w.x, nums: [+em[1]].concat(em[2] ? [+em[2]] : []), lineEnd: line ? line.x1 : null, above: true }); return; }
+      } }
     if (/^\d+$/.test(str)) return; // bar numbers, counts over rests, tuplet figures: read elsewhere
     // a chord symbol's suffix is often set as a separate, smaller piece of text
     for (const o of words) if (o !== w && !used.has(o) && o.x > w.x && o.x - w.x2 < 0.9 * w.size && o.x - w.x2 > -0.3 * w.size && Math.abs(o.y - w.y) < 0.75 * w.size && /^[A-G][b#]?$/.test(str) && o.str.length <= 6) { str += o.str; used.add(o); w = Object.assign({}, w, { x2: o.x2 }); }
@@ -2979,8 +2998,24 @@ PS.assignWords = function (pg) {
     if (bi >= 0 && hit.above) { s.dirs.push({ kind: 'reh', x: w.x, x2: w.x2, text: String.fromCharCode(65 + bi), above: true }); return; }
     if (str.length === 1 && /[^\x00-\x7f]/.test(str)) return; // a lone symbol from a text font: not something to print as words
     if (w.y < top && (w.size >= 17 || w.y < top - 4.6 * sp || w.y < pg.height * 0.1)) return; // title, composer, part name, page header
+    // instructions that change the order of play; they act at the end of the bar they are printed over
+    const jump = /\bd\.?\s?s\.?(\b|$)|dal segno/i.test(str) ? 'dalsegno' : /\bd\.?\s?c\.?(\b|$)|da capo/i.test(str) ? 'dacapo' : /to coda/i.test(str) ? 'tocoda' : /^\s*fine\.?\s*$/i.test(str) ? 'fine' : null;
+    if (jump) { s.dirs.push({ kind: 'jump', jump, x: w.x, x2: w.x2, text: str, above: hit.above }); return; }
+    if (/^\s*coda\s*$/i.test(str)) { s.dirs.push({ kind: 'coda', x: w.x, x2: w.x2, text: str, above: true, word: true }); return; }
     s.dirs.push({ kind: 'words', x: w.x, text: str, above: hit.above });
   });
+  // an ending number set in the music font (no text to read): the figure tucked under the start of a bracket line
+  for (const s of staves) for (const l of s.hlines || []) {
+    if (s.dirs.some(d => d.kind === 'ending' && Math.abs(d.x - l.x0) < 4 * s.sp)) continue;
+    const ds = (s.digits || []).filter(d => !d.text && d.cx > l.x0 - 0.5 * s.sp && d.cx < l.x0 + 4 * s.sp && d.cy > l.y - 0.3 * s.sp && d.cy < l.y + 3.6 * s.sp).sort((a, b) => a.cx - b.cx);
+    if (ds.length && ds[0].n >= 1 && ds[0].n <= 9) { ds.forEach(d => { d.volta = true; }); s.dirs.push({ kind: 'ending', x: l.x0, nums: ds.map(d => d.n), lineEnd: l.x1, above: true }); }
+    else { // no figure could be read: a bracket that stops at a repeat sign is the first ending, one that starts just after it the second
+      const sys = (pg.systems || []).find(q => q.staves.includes(s)), backs = sys ? sys.bars.filter(g => g.repeatBack) : [];
+      if (backs.some(g => Math.abs(l.x1 - (g.x0 + g.x1) / 2) < 2.2 * s.sp)) s.dirs.push({ kind: 'ending', x: l.x0, nums: [1], lineEnd: l.x1, above: true });
+      else if (backs.some(g => Math.abs(l.x0 - (g.x0 + g.x1) / 2) < 2.2 * s.sp)) s.dirs.push({ kind: 'ending', x: l.x0, nums: [2], lineEnd: l.x1, above: true });
+    }
+  }
+  for (const s of staves) for (const mk of s.marks) if ((mk.c === 'segno' || mk.c === 'coda') && !mk.used && mk.cy < s.top + s.sp) { mk.used = true; s.dirs.push({ kind: mk.c, x: mk.x0, x2: mk.x1, above: true }); }
   for (const s of staves) for (const mk of s.marks) if (PS.DYN[mk.c] && !mk.used) { mk.used = true; s.dirs.push({ kind: 'dyn', x: mk.x0, text: PS.DYN[mk.c], above: mk.cy < (s.top + s.bot) / 2 }); }
 };
 
@@ -3105,7 +3140,7 @@ PS.buildScore = function (pages, opts = {}) {
         if (midClefs.length) part.clef = midClefs[midClefs.length - 1].kind; // also covers a clef printed just before the next bar line
         const evs = r.events.filter(e => e.x > span.x0 && e.x < span.x1);
         // candidate tuplet numbers: near the staff, not a bar number sitting before the first note of the line
-        const digits = s.digits.filter(d => d.cx > span.x0 && d.cx < span.x1 && ((d.cy < s.top - 0.1 * sp && d.cy > s.top - 7 * sp) || (d.cy > s.bot + 0.1 * sp && d.cy < s.bot + 7 * sp)) && d.h < 2.6 * sp && !(mi === 0 && evs.length && d.cx < evs[0].x0 - 0.3 * sp));
+        const digits = s.digits.filter(d => d.cx > span.x0 && d.cx < span.x1 && ((d.cy < s.top - 0.1 * sp && d.cy > s.top - 7 * sp) || (d.cy > s.bot + 0.1 * sp && d.cy < s.bot + 7 * sp)) && d.h < 2.6 * sp && !d.volta && !(mi === 0 && evs.length && d.cx < evs[0].x0 - 0.3 * sp));
         return { s, r, part, attrs, evs, digits, midClefs };
       });
       // multi-bar rest?
@@ -3128,9 +3163,10 @@ PS.buildScore = function (pages, opts = {}) {
           const m = { no: barNo, attrs: rep === 0 ? { ...attrs } : {}, voices: [[]], newSystem: mi === 0 && rep === 0 && si > 0, newPage: mi === 0 && rep === 0 && si > 0 && sys.page !== systems[si - 1].page, T, rect: PS.rectOf(sys, span, s) };
           if (rep === 0 && (!part.measures.length || part.timeSig !== time.beats + '/' + time.beatType)) { m.attrs.time = { ...time }; part.timeSig = time.beats + '/' + time.beatType; }
           if (rep === 0) { // text, dynamics, rehearsal marks and tempo printed in this bar
-            const last = mi === spans.length - 1, ref = d => d.kind === 'reh' ? (d.x + (d.x2 || d.x)) / 2 + 1.6 * sp : d.x, dirs = (s.dirs || []).filter(d => ref(d) >= span.x0 - (mi === 0 ? 99 : 0.4 * sp) && (ref(d) < span.x1 - 0.4 * sp || last) && !d.taken);
+            const last = mi === spans.length - 1, ref = d => d.kind === 'reh' || d.kind === 'segno' || (d.kind === 'coda' && d.word) ? (d.x + (d.x2 || d.x)) / 2 + 1.6 * sp : d.kind === 'jump' ? (d.x2 || d.x) - 1.2 * sp : d.kind === 'coda' ? (d.x + (d.x2 || d.x)) / 2 : d.kind === 'ending' ? d.x + 1.2 * sp : d.x, dirs = (s.dirs || []).filter(d => ref(d) >= span.x0 - (mi === 0 ? 99 : 0.4 * sp) && (ref(d) < span.x1 - 0.4 * sp || last) && !d.taken);
             dirs.forEach(d => { d.taken = true; });
             if (dirs.length) m.dirs = dirs.slice().sort((a, b) => a.x - b.x);
+            for (const d of dirs) if (d.kind === 'ending') { m.endStart = d.nums; if (d.lineEnd != null) { const last = spans.filter(q => q.x0 < d.lineEnd - 1.5 * sp).length - 1; m.endBars = Math.max(1, last - mi + 1); m.endOpen = d.lineEnd > sys.x1 - 2 * sp; } }
             const tp = dirs.find(d => d.kind === 'tempo'); if (tp && k === 0) report.tempos.push({ bar: barNo, bpm: tp.bpm, qpm: tp.qpm });
           }
           if (rep === 0 && ((span.left && span.left.repeatFwd) || sys.bars.some(g => g.repeatFwd && g.x > span.x0 && g.x < span.x1 && !evs.some(e => e.x < g.x)))) m.repeatFwd = true;
@@ -3159,6 +3195,36 @@ PS.buildScore = function (pages, opts = {}) {
     const lens = parts.map(p => p.measures[0].flag ? p.measures[0].flag.got : 0), len = Math.max(...lens);
     if (len > 0) parts.forEach(p => { const m = p.measures[0]; m.pickup = len; m.flag = null; m.T = len; const last = p.measures[p.measures.length - 1]; if (last && last.flag && last.flag.kind === 'short') { last.T = last.flag.got; last.flag = null; last.shortEnd = true; } });
   }
+  /* first and second endings: which bars each one covers */
+  for (const part of parts) {
+    const ms = part.measures;
+    for (let i = 0; i < ms.length; i++) {
+      const nums = ms[i].endStart; if (!nums) continue;
+      const nextStart = ms.findIndex((q, k) => k > i && q.endStart);
+      const sameGroup = nextStart >= 0 && ms[nextStart].endStart[0] === Math.max(...nums) + 1; // "2." follows "1."
+      let j;
+      if (sameGroup) j = nextStart - 1;                                   // an ending runs until the next one begins
+      else if (ms[i].endBars) j = i + ms[i].endBars - 1;                   // the last ending runs as far as its bracket was drawn
+      else j = i;
+      if (nextStart >= 0) j = Math.min(j, nextStart - 1);
+      j = Math.max(i, Math.min(j, ms.length - 1));
+      for (let k = i; k <= j; k++) ms[k].endNums = nums;
+      ms[j].endStop = true;
+    }
+  }
+  if (parts.length > 1) { // in a score, order-of-play marks are printed once (over the top staff) but hold for every staff
+    const KINDS = { jump: 1, segno: 1, coda: 1 };
+    parts[0].measures.forEach((m0, mi) => {
+      const all = parts.map(p => p.measures[mi]).filter(Boolean), src = all.find(m => (m.dirs || []).some(d => KINDS[d.kind])), es = all.find(m => m.endStart);
+      for (const m of all) {
+        if (src && m !== src && !(m.dirs || []).some(d => KINDS[d.kind])) m.dirs = (m.dirs || []).concat(src.dirs.filter(d => KINDS[d.kind]).map(d => Object.assign({}, d, { echo: true })));
+        const e = all.find(q => q.endNums); if (e && !m.endNums) { m.endNums = e.endNums; }
+        if (es && !m.endStart) m.endStart = es.endStart;
+        if (all.some(q => q.endStop)) m.endStop = true;
+      }
+    });
+  }
+
   /* Check the count against the bar numbers printed at the start of each line. Where they disagree, and the
      next printed number confirms it, add or remove bars so the part stays in step with the rest of the band. */
   if (parts.length) {
@@ -3251,7 +3317,7 @@ PS.meta = function (pages, nParts) {
     if (tl.length) tl = tl.filter(w => Math.abs(w.y - tl[0].y) < max * 0.6); // the title is the top line of the biggest type
     if (max > 11 || tl.some(w => Math.abs((w.x + w.x2) / 2 - W / 2) < W * 0.15)) out.title = tl.map(w => w.str).join(' ');
     const restW = above.filter(w => !tl.includes(w));
-    const right = restW.filter(w => w.x > W * 0.5 && w.x2 > W * 0.7 && !/=\s*\d/.test(w.str)).sort((a, b) => b.y - a.y);
+    const right = restW.filter(w => w.x > W * 0.5 && w.x2 > W * 0.7 && !/=\s*\d/.test(w.str) && !/coda|segno|\bfine\b|\bd\.?\s?[sc]\.?\b/i.test(w.str)).sort((a, b) => b.y - a.y);
     if (right.length) out.composer = right[0].str;
     if (nParts === 1) {
       const left = restW.filter(w => w.x < W * 0.3 && w.x2 < W * 0.62 && !/=\s*\d/.test(w.str) && !/^\d+$/.test(w.str) && w.y > 20).sort((a, b) => b.size - a.size || a.y - b.y);
@@ -3264,7 +3330,7 @@ PS.meta = function (pages, nParts) {
     const names = firstSys.staves.slice(0, nParts).map(s => { const c = (pg.words || []).filter(w => w.x2 < s.x0 + 2 && w.x2 > s.x0 - 14 * s.sp && w.y > s.top - 1.5 * s.sp && w.y < s.bot + 1.5 * s.sp && /[A-Za-z]/.test(w.str)).sort((a, b) => a.y - b.y || a.x - b.x); return c.map(w => w.str).join(' '); });
     if (names.some(Boolean) || nParts > 1) out.partNames = names.map((n, i) => n || (out.partNames[i] || ''));
     // a part printed on two staves (piano) carries one name at the top of the page
-    if (nParts > 1 && !out.partNames.some(Boolean) && header) out.partNames = out.partNames.map((n, i) => i === 0 ? header : header + ' (staff ' + (i + 1) + ')');
+    if (nParts > 1 && nParts <= 3 && !out.partNames.some(Boolean)) { out.grand = true; out.partNames = out.partNames.map((n, i) => i === 0 ? (header || 'Piano') : (header || 'Piano') + ' (staff ' + (i + 1) + ')'); }
   }
   { const style = (pg.words || []).filter(w => w.y < s0.top && w.y > s0.top - 9 * s0.sp).map(w => w.str).join(' '); out.swing = /swing|shuffle|bounce/i.test(style) && !/str(aight|\.)?\s*(8|eighth)|even\s*(8|eighth)|latin|rock|funk|bossa|samba/i.test(style); out.style = style.replace(/\s+/g, ' ').trim().slice(0, 80); }
   for (const w of pg.words || []) { const m = /=\s*(?:c(?:irc)?a?\.?\s*)?(\d{2,3})\b/.exec(w.str); if (m && w.y < s0.bot + 6 * s0.sp) { out.tempo = +m[1]; break; } }
@@ -3275,56 +3341,85 @@ PS.toMusicXML = function (score, meta, opts = {}) {
   const Q = PS.Q, esc = PS.esc, parts = score.parts;
   const names = parts.map((p, i) => (opts.names && opts.names[i]) || meta.partNames[i] || (parts.length === 1 ? 'Part' : 'Staff ' + (i + 1)));
   let x = `<?xml version="1.0" encoding="UTF-8"?>\n<score-partwise version="3.1">\n<work><work-title>${esc(opts.title != null ? opts.title : meta.title || 'Untitled')}</work-title></work>\n<identification><creator type="composer">${esc(meta.composer || '')}</creator><encoding><software>PDF to MusicXML (First Chair)</software></encoding></identification>\n<part-list>`;
-  parts.forEach((p, i) => { x += `<score-part id="P${i + 1}"><part-name>${esc(names[i])}</part-name></score-part>`; });
+  // staves that belong to one player (a piano's two staves) are written as one part
+  const groups = []; parts.forEach((p, i) => { const g = p.grandOf != null ? groups.find(q => q[0] === p.grandOf) : null; if (g) g.push(i); else groups.push([i]); });
+  groups.forEach((g, gi) => { x += `<score-part id="P${gi + 1}"><part-name>${esc(names[g[0]])}</part-name></score-part>`; });
   x += '</part-list>\n';
-  const clefXml = k => (k === 'bass' ? '<clef><sign>F</sign><line>4</line></clef>' : k === 'alto' ? '<clef><sign>C</sign><line>3</line></clef>' : k === 'tenor' ? '<clef><sign>C</sign><line>4</line></clef>' : k === 'perc' ? '<clef><sign>percussion</sign><line>2</line></clef>' : k === 'treble8' ? '<clef><sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change></clef>' : '<clef><sign>G</sign><line>2</line></clef>');
+  const clefXml = (k, n) => clef0(k).replace('<clef>', n ? `<clef number="${n}">` : '<clef>');
+  const clef0 = k => (k === 'bass' ? '<clef><sign>F</sign><line>4</line></clef>' : k === 'alto' ? '<clef><sign>C</sign><line>3</line></clef>' : k === 'tenor' ? '<clef><sign>C</sign><line>4</line></clef>' : k === 'perc' ? '<clef><sign>percussion</sign><line>2</line></clef>' : k === 'treble8' ? '<clef><sign>G</sign><line>2</line><clef-octave-change>-1</clef-octave-change></clef>' : '<clef><sign>G</sign><line>2</line></clef>');
   const DIA = { 0: 0, '-1': -1, '-2': -1, '-3': -2, '-4': -2, '-5': -3, '-6': -4, '-7': -4, '-8': -5, '-9': -5, '-10': -6, '-11': -6, 1: 0, 2: 1, 3: 2, 4: 2, 5: 3, 6: 3, 7: 4, 8: 5, 9: 5, 10: 6, 11: 6 };
-  parts.forEach((part, pi) => {
-    const tr = opts.transpose && opts.transpose[pi] != null ? opts.transpose[pi] : PS.transposeFor(names[pi]);
-    x += `<part id="P${pi + 1}">\n`;
+  const tempoOwner = new Map(); groups.forEach((g, gi) => parts[g[0]].measures.forEach((m, mi) => { if ((m.dirs || []).some(d => d.kind === 'tempo') && !tempoOwner.has(mi)) tempoOwner.set(mi, gi); }));
+  groups.forEach((grp, gi) => {
+    const lead = parts[grp[0]], nSt = grp.length;
+    const tr = opts.transpose && opts.transpose[grp[0]] != null ? opts.transpose[grp[0]] : PS.transposeFor(names[grp[0]]);
+    x += `<part id="P${gi + 1}">\n`;
+    for (const pi0 of grp) { const part = parts[pi0];
     // slurs: keep only the ones with both ends, numbered so nested slurs stay apart
     { const open = []; for (const m of part.measures) { const evs = [].concat(...m.voices).filter(e => !e.rest && e.notes).sort((a, b) => a.x - b.x); for (const e of evs) { e.sl = [];
         for (let i = 0; i < (e.slurStop || 0); i++) { const st = open.pop(); if (st) { st.e.sl.push({ type: 'start', number: st.n }); e.sl.push({ type: 'stop', number: st.n }); } }
         for (let i = 0; i < (e.slurStart || 0); i++) if (open.length < 2) open.push({ e, n: open.length + 1 }); } } }
-    part.measures.forEach((m, mi) => {
-      x += `<measure number="${m.pickup ? 0 : m.no - (part.measures[0].pickup ? 1 : 0)}"${m.pickup ? ' implicit="yes"' : ''}>`;
-      if (m.newSystem) x += `<print ${m.newPage ? 'new-page' : 'new-system'}="yes"/>`;
+    }
+    lead.measures.forEach((m0, mi) => {
+      x += `<measure number="${m0.pickup ? 0 : m0.no - (lead.measures[0].pickup ? 1 : 0)}"${m0.pickup ? ' implicit="yes"' : ''}>`;
+      if (m0.newSystem) x += `<print ${m0.newPage ? 'new-page' : 'new-system'}="yes"/>`;
+      let pos = 0; // where the writing position is inside the bar
+      grp.forEach((pi, si) => {
+      const part = parts[pi], m = part.measures[mi] || { attrs: {}, voices: [[{ rest: true, full: true, t: m0.T, ticks: m0.T, q: 4, dots: 0 }]], T: m0.T };
+      const staffEl = nSt > 1 ? `<staff>${si + 1}</staff>` : '';
+      if (pos > 0) { x += `<backup><duration>${pos}</duration></backup>`; pos = 0; }
       const a = m.attrs || {};
+      if (si > 0) { if (mi > 0 && a.clef) x += `<attributes>${clefXml(a.clef, si + 1)}</attributes>`; }
+      else
       if (mi === 0 || a.key != null || a.time || a.clef) {
         x += '<attributes>';
         if (mi === 0) x += `<divisions>${Q}</divisions>`;
         if (a.key != null || mi === 0) x += `<key><fifths>${a.key != null ? a.key : 0}</fifths></key>`;
         if (a.time || mi === 0) { const t = a.time || { beats: 4, beatType: 4 }; x += `<time${t.sym ? ` symbol="${t.sym}"` : ''}><beats>${t.beats}</beats><beat-type>${t.beatType}</beat-type></time>`; }
-        if (a.clef || mi === 0) x += clefXml(a.clef || part.firstClef || 'treble');
+        if (mi === 0 && nSt > 1) x += `<staves>${nSt}</staves>`;
+        if (a.clef || mi === 0) x += clefXml(a.clef || part.firstClef || 'treble', nSt > 1 ? 1 : 0);
+        if (mi === 0) for (let k = 1; k < nSt; k++) { const q = parts[grp[k]]; x += clefXml((q.measures[0] && q.measures[0].attrs.clef) || q.firstClef || 'bass', k + 1); }
         if (mi === 0 && tr) { const oct = Math.trunc(tr / 12), ch = tr - oct * 12; x += `<transpose><diatonic>${DIA[ch] || 0}</diatonic><chromatic>${ch}</chromatic>${oct ? `<octave-change>${oct}</octave-change>` : ''}</transpose>`; }
         x += '</attributes>';
       }
       const dirs = (m.dirs || []).slice();
-      if (mi === 0 && pi === 0 && meta.tempo && !dirs.some(d => d.kind === 'tempo') && !parts.some(q => (q.measures[0].dirs || []).some(d => d.kind === 'tempo'))) x += `<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${meta.tempo}</per-minute></metronome></direction-type><sound tempo="${meta.tempo}"/></direction>`;
+      if (mi === 0 && gi === 0 && si === 0 && meta.tempo && !dirs.some(d => d.kind === 'tempo') && !parts.some(q => (q.measures[0].dirs || []).some(d => d.kind === 'tempo'))) x += `<direction placement="above"><direction-type><metronome><beat-unit>quarter</beat-unit><per-minute>${meta.tempo}</per-minute></metronome></direction-type><sound tempo="${meta.tempo}"/></direction>`;
       const dirXml = d => {
         const pl = `<direction placement="${d.above ? 'above' : 'below'}"><direction-type>`;
-        if (d.kind === 'tempo') return `${pl}<metronome><beat-unit>${d.unit}</beat-unit>${d.dot ? '<beat-unit-dot/>' : ''}<per-minute>${d.bpm}</per-minute></metronome></direction-type><sound tempo="${d.qpm}"/></direction>`;
-        if (d.kind === 'tempoText') return `${pl}<words font-weight="bold">${esc(d.text)}</words></direction-type><sound tempo="${d.qpm}"/></direction>`;
-        if (d.kind === 'reh') return `${pl}<rehearsal>${esc(d.text)}</rehearsal></direction-type></direction>`;
-        if (d.kind === 'dyn') return `${pl}<dynamics><${d.text}/></dynamics></direction-type></direction>`;
-        return `${pl}<words>${esc(d.text)}</words></direction-type></direction>`;
+        if (d.kind === 'tempo') return `${pl}<metronome><beat-unit>${d.unit}</beat-unit>${d.dot ? '<beat-unit-dot/>' : ''}<per-minute>${d.bpm}</per-minute></metronome></direction-type>${staffEl}<sound tempo="${d.qpm}"/></direction>`;
+        if (d.kind === 'tempoText') return `${pl}<words font-weight="bold">${esc(d.text)}</words></direction-type>${staffEl}<sound tempo="${d.qpm}"/></direction>`;
+        if (d.kind === 'segno') return `${pl}<segno/></direction-type>${staffEl}<sound segno="segno"/></direction>`;
+        if (d.kind === 'coda') return `${pl}<coda/></direction-type>${staffEl}</direction>`;
+        if (d.kind === 'jump') return `${pl}<words font-weight="bold">${esc(d.text)}</words></direction-type>${staffEl}<sound ${d.jump === 'dalsegno' ? 'dalsegno="segno"' : d.jump === 'dacapo' ? 'dacapo="yes"' : d.jump === 'tocoda' ? 'tocoda="coda"' : 'fine="yes"'}/></direction>`;
+        if (d.kind === 'ending') return '';
+        if (d.kind === 'reh') return `${pl}<rehearsal>${esc(d.text)}</rehearsal></direction-type>${staffEl}</direction>`;
+        if (d.kind === 'dyn') return `${pl}<dynamics><${d.text}/></dynamics></direction-type>${staffEl}</direction>`;
+        return `${pl}<words>${esc(d.text)}</words></direction-type>${staffEl}</direction>`;
       };
-      // a quarter-note tempo and the style text printed beside it go out as one line of words, as on the page
-      { const tp = dirs.find(d => d.kind === 'tempo' && d.unit === 'quarter' && !d.dot); if (tp) { const side = dirs.filter(d => d.kind === 'words' && d.above && d.x > tp.x - 2 && d.x < tp.x + 260); tp.kind = 'tempoText'; tp.text = '\u2669 = ' + tp.bpm + (side.length ? '   ' + side.map(d => d.text).join(' ') : ''); for (const d of side) dirs.splice(dirs.indexOf(d), 1); } }
+      // A quarter-note tempo and the style text printed beside it go out as one line of words, as on the page.
+      // Tempo belongs to the whole band, so only the first part that prints it carries it: the notation shows it over whichever part is on screen.
+      { const ti = dirs.findIndex(d => d.kind === 'tempo' || d.kind === 'tempoText');
+        if (ti >= 0) { const tp = dirs[ti], side = dirs.filter(d => d.kind === 'words' && d.above && d.x > tp.x - 2 && d.x < tp.x + 260);
+          for (const d of side) dirs.splice(dirs.indexOf(d), 1);
+          const at = dirs.indexOf(tp);
+          if (tempoOwner.get(mi) !== gi || si > 0) dirs.splice(at, 1);
+          else if (tp.unit === 'quarter' && !tp.dot) dirs[at] = Object.assign({}, tp, { kind: 'tempoText', text: '\u2669 = ' + tp.bpm + (side.length ? '   ' + side.map(d => d.text).join(' ') : '') });
+          else dirs.splice(at + 1, 0, ...side); } }
+      // segno, coda and D.S./D.C. text steer the whole band: written once, in the first part, and drawn over whichever part is shown
+      if (gi > 0 || si > 0) for (let k = dirs.length - 1; k >= 0; k--) if (dirs[k].kind === 'jump' || dirs[k].kind === 'segno' || dirs[k].kind === 'coda') dirs.splice(k, 1);
       const flushDirs = upTo => { while (dirs.length && dirs[0].x <= upTo) x += dirXml(dirs.shift()); };
-      if (m.repeatFwd) x += '<barline location="left"><bar-style>heavy-light</bar-style><repeat direction="forward"/></barline>';
+      if (si === 0 && (m0.repeatFwd || m0.endStart)) x += `<barline location="left">${m0.repeatFwd ? '<bar-style>heavy-light</bar-style>' : ''}${m0.endStart ? `<ending number="${m0.endStart.join(',')}" type="start"/>` : ''}${m0.repeatFwd ? '<repeat direction="forward"/>' : ''}</barline>`;
       if (m.flag && opts.markDoubtful) x += '<direction placement="above"><direction-type><words font-weight="bold">? check</words></direction-type></direction>';
       m.voices.forEach((list, vi) => {
-        if (vi > 0) { const prev = m.voices[vi - 1].reduce((s, e) => s + (e.grace ? 0 : e.t), 0); if (prev > 0) x += `<backup><duration>${prev}</duration></backup>`; }
+        if (vi > 0 && pos > 0) { x += `<backup><duration>${pos}</duration></backup>`; pos = 0; }
         let used = 0;
         list.forEach((e, ei) => {
           if (vi === 0) flushDirs(e.x != null ? e.x1 != null ? e.x1 : e.x : Infinity);
-          if (e.clefBefore) x += `<attributes>${clefXml(e.clefBefore)}</attributes>`;
+          if (e.clefBefore) x += `<attributes>${clefXml(e.clefBefore, nSt > 1 ? si + 1 : 0)}</attributes>`;
           const type = PS.TYPES[e.q] || 'quarter', dots = '<dot/>'.repeat(Math.min(3, e.dots || 0));
           const tm = e.tup ? `<time-modification><actual-notes>${e.tup.actual}</actual-notes><normal-notes>${e.tup.normal}</normal-notes></time-modification>` : '';
           const tupN = e.tup && (e.tup.first || e.tup.last) ? `<tuplet type="${e.tup.first ? 'start' : 'stop'}"/>` : '';
           if (e.rest) {
-            x += e.full ? `<note><rest measure="yes"/><duration>${e.t}</duration><voice>${vi + 1}</voice></note>` : `<note><rest/><duration>${e.t}</duration><voice>${vi + 1}</voice><type>${type}</type>${dots}${tm}${tupN ? `<notations>${tupN}</notations>` : ''}</note>`;
+            x += e.full ? `<note><rest measure="yes"/><duration>${e.t}</duration><voice>${si * 4 + vi + 1}</voice>${staffEl}</note>` : `<note><rest/><duration>${e.t}</duration><voice>${si * 4 + vi + 1}</voice><type>${type}</type>${dots}${tm}${staffEl}${tupN ? `<notations>${tupN}</notations>` : ''}</note>`;
             used += e.t; return;
           }
           let beam = '';
@@ -3340,12 +3435,13 @@ PS.toMusicXML = function (score, meta, opts = {}) {
             if (!e.grace) x += `<duration>${e.t}</duration>`;
             if (n.tieStop) x += '<tie type="stop"/>';
             if (n.tieStart) x += '<tie type="start"/>';
-            x += `<voice>${vi + 1}</voice><type>${type}</type>${dots}`;
+            x += `<voice>${si * 4 + vi + 1}</voice><type>${type}</type>${dots}`;
             if (n.acc) x += `<accidental>${{ sharp: 'sharp', flat: 'flat', natural: 'natural', dsharp: 'double-sharp', dflat: 'flat-flat' }[n.acc]}</accidental>`;
             x += tm;
             const hc = n.head.c;
             if (e.up != null && !e.grace) x += `<stem>${e.up ? 'up' : 'down'}</stem>`;
-            if (/Slash/.test(hc)) x += '<notehead>slash</notehead>'; else if (/^headX/.test(hc)) x += '<notehead>x</notehead>'; else if (/Diamond/.test(hc)) x += '<notehead>diamond</notehead>';
+            if (/Slash/.test(hc)) x += '<notehead>slash</notehead>'; else if (hc === 'headXCircle') x += '<notehead>circle-x</notehead>'; else if (/^headX/.test(hc)) x += '<notehead>x</notehead>'; else if (/Diamond/.test(hc)) x += '<notehead>diamond</notehead>';
+            x += staffEl;
             if (ci === 0) x += beam;
             let nt = (n.tieStop ? '<tied type="stop"/>' : '') + (n.tieStart ? '<tied type="start"/>' : '') + (ci === 0 ? tupN : '');
             if (ci === 0) {
@@ -3359,12 +3455,17 @@ PS.toMusicXML = function (score, meta, opts = {}) {
           });
           if (!e.grace) used += e.t;
         });
-        if (used < m.T && (m.voices.length > 1 || m.flag) && used > 0) x += `<forward><duration>${m.T - used}</duration></forward>`;
+        pos = used;
+        if (used < m.T && (m.voices.length > 1 || m.flag || nSt > 1) && used > 0) { x += `<forward><duration>${m.T - used}</duration></forward>`; pos = m.T; }
         if (vi === 0) flushDirs(Infinity);
       });
-      if (m.repeatBack) x += '<barline location="right"><bar-style>light-heavy</bar-style><repeat direction="backward"/></barline>';
-      else if (m.final) x += '<barline location="right"><bar-style>light-heavy</bar-style></barline>';
-      else if (m.double) x += '<barline location="right"><bar-style>light-light</bar-style></barline>';
+      }); // each staff of the part
+      const m = m0;
+      const endEl = m.endStop && m.endNums ? `<ending number="${m.endNums.join(',')}" type="${m.repeatBack ? 'stop' : 'discontinue'}"/>` : '';
+      if (m.repeatBack) x += `<barline location="right"><bar-style>light-heavy</bar-style>${endEl}<repeat direction="backward"/></barline>`;
+      else if (m.final) x += `<barline location="right"><bar-style>light-heavy</bar-style>${endEl}</barline>`;
+      else if (m.double) x += `<barline location="right"><bar-style>light-light</bar-style>${endEl}</barline>`;
+      else if (endEl) x += `<barline location="right">${endEl}</barline>`;
       x += '</measure>\n';
     });
     x += '</part>\n';
@@ -3390,7 +3491,7 @@ PS.combine = function (items) {
   let notes = 0;
   for (const it of items) {
     it.score.parts.forEach((p, i) => {
-      const idx = parts.length; parts.push(Object.assign({}, p, { index: idx })); names.push(it.meta.partNames[i] || it.name || 'Part ' + (idx + 1));
+      const idx = parts.length; parts.push(Object.assign({}, p, { index: idx, grandOf: it.meta.grand && i > 0 ? idx - i : null })); names.push(it.meta.partNames[i] || it.name || 'Part ' + (idx + 1));
       for (const f of it.report.flags) if (f.part === i) flags.push(Object.assign({}, f, { part: idx, file: it.file }));
     });
     notes += it.report.notes; warnings.push(...it.report.warnings.map(w => (it.name ? it.name + ': ' : '') + w));
@@ -3411,6 +3512,22 @@ PS.combine = function (items) {
     warnings.push(`${names[i]} was read as ${n} bars where the rest of the band has ${mode}, so it may drift out of step with the band. Check that part against the print.`);
     flags.push({ part: i, bar: Math.min(n, mode), kind: 'length', got: n, want: mode, rect: last.rect });
   });
+  // Repeats, endings and D.S./coda marks must be the same in every part or the band comes apart.
+  // The version most parts agree on is applied to all of them.
+  if (majority && parts.length > 1) {
+    const KINDS = { jump: 1, segno: 1, coda: 1 };
+    const sigOf = p => p.measures.map((m, i) => { const d = (m.dirs || []).filter(q => KINDS[q.kind]).map(q => q.kind + (q.jump || '')).sort().join('+'); const t = (m.repeatFwd ? 'F' : '') + (m.repeatBack ? 'B' : '') + (m.endStart ? 's' + m.endStart.join('') : '') + (m.endNums ? 'e' + m.endNums.join('') : '') + (m.endStop ? 'x' : '') + d; return t ? i + ':' + t : ''; }).filter(Boolean).join('|');
+    const sigs = parts.map(sigOf), votes = new Map(); sigs.forEach(g => votes.set(g, (votes.get(g) || 0) + 1));
+    const best = [...votes].sort((a, b) => b[1] - a[1])[0][0], donor = parts[sigs.indexOf(best)];
+    const off = parts.filter((p, i) => sigs[i] !== best);
+    for (const p of off) p.measures.forEach((m, i) => {
+      const d = donor.measures[i]; if (!d) return;
+      m.repeatFwd = d.repeatFwd; m.repeatBack = d.repeatBack; m.endStart = d.endStart; m.endNums = d.endNums; m.endStop = d.endStop;
+      const keep = (m.dirs || []).filter(q => !KINDS[q.kind]), add = (d.dirs || []).filter(q => KINDS[q.kind]).map(q => Object.assign({}, q));
+      m.dirs = keep.concat(add).sort((a, b) => a.x - b.x); if (!m.dirs.length) delete m.dirs;
+    });
+    if (off.length) warnings.push(`The repeat signs, endings or D.S./coda marks read in ${off.length === 1 ? 'one part' : off.length + ' parts'} (${off.map(p => names[parts.indexOf(p)]).slice(0, 6).join(', ')}) did not match the rest of the band, so the version most parts agree on is used for everyone.`);
+  }
   const first = items[0], withTempo = items.find(i => i.meta.tempo) || first;
   const meta = { title: first.meta.title, composer: first.meta.composer, partNames: names, tempo: withTempo.meta.tempo || null, swing: items.some(i => i.meta.swing), style: first.meta.style || '' };
   return { same: majority, counts, adjusted, score: { parts, report: { flags, warnings, notes, bars: mode, pages: 0, tempos: (items.find(i => i.report.tempos && i.report.tempos.length) || first).report.tempos || [] } }, meta };
@@ -3446,6 +3563,7 @@ PS.convert = async function (pdf, OPS, onProgress, opts = {}) {
     const sub = pages.slice(st, starts[k + 1] != null ? starts[k + 1] : pages.length).filter(p => p.staves.length);
     if (!sub.length) return;
     const score = PS.buildScore(sub, opts), meta = PS.meta(sub, score.parts.length);
+    if (meta.grand) score.parts.forEach((q, i) => { q.grandOf = i > 0 ? 0 : null; });
     if (score.report.notes) items.push({ score, meta, report: score.report, name: meta.partNames.filter(Boolean).join(', '), firstPage: st + 1 });
   });
   if (!items.length) return { xml: null, pages, items: [], kind: 'nomusic', report: empty };
@@ -3560,7 +3678,6 @@ function autoMap(bandParts, xmlNames) {
   const added = [], unknown = [], keys = new Set(bandParts.map(p => p.key));
   ids.forEach((id, i) => {
     if (used.has(i)) return;
-    if (/\(staff \d+\)$/.test(xmlNames[i] || '')) return; // the lower staff of a two-staff part travels with the upper one
     const raw = (xmlNames[i] || '').trim(), name = id.nice || (/^(part|staff)\b/i.test(raw) ? '' : raw);
     if (!name) { unknown.push(i); return; }
     let key = partSlug(name); while (keys.has(key)) key += 'x'; keys.add(key);
@@ -4290,7 +4407,10 @@ function pdfEntry(score, meta, id) { // a piece read out of one or more PDFs
   const names = score.parts.map((p, i) => meta.partNames[i] || (score.parts.length === 1 ? 'Part' : 'Part ' + (i + 1)));
   const flags = score.report.flags, bars = [...new Set(flags.map(f => f.bar))].sort((a, b) => a - b);
   const note = '<b>Read from a PDF.</b> ' + (bars.length ? `${bars.length} of ${score.report.bars} bars did not add up to the time signature, so compare ${bars.length === 1 ? 'bar' : 'bars'} ${bars.slice(0, 12).join(', ')}${bars.length > 12 ? '…' : ''} with the printed part.` : `All ${score.report.bars} bars add up to the time signature. If a part sounds a tone out, its instrument name was not on the page: check the part list.`);
-  return { id, kind: 'import', title: meta.title || 'Untitled', composer: meta.composer || '', xml: PS.toMusicXML(score, meta, { names }), partNames: names, added: Date.now(), note, def: { swing: !!meta.swing } };
+  const xml = PS.toMusicXML(score, meta, { names });
+  // a part printed on two staves (piano) is one part in the file, so the list of parts comes from the file itself
+  const partNames = [...xml.slice(0, xml.indexOf('</part-list>')).matchAll(/<part-name>([^<]*)<\/part-name>/g)].map(m => m[1].replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"'));
+  return { id, kind: 'import', title: meta.title || 'Untitled', composer: meta.composer || '', xml, partNames, added: Date.now(), note, def: { swing: !!meta.swing } };
 }
 async function importFiles(files) {
   let opened = null, n = 0; const pdfItems = [];

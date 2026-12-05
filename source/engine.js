@@ -63,7 +63,7 @@ function parseXmlMeta(xml) {
 
 /* Play order of bars after following repeats, endings, D.C. and D.S. */
 function unrollMeasures(reps, n) {
-  const order = []; let i = 0, start = 0, pass = 1, jumped = false, guard = 0;
+  const order = []; let i = 0, start = 0, pass = 1, jumped = false, guard = 0, afterEnd = false;
   const counts = {};
   const segno = reps.findIndex(r => r && r.segno), coda = reps.findIndex(r => r && r.coda);
   while (i < n && guard++ < 4000) {
@@ -72,8 +72,8 @@ function unrollMeasures(reps, n) {
     if (r.endings) {
       const want = jumped ? Math.max(...r.endings, 2) : pass;
       const top = Math.max(...r.endings);
-      if (!(r.endings.includes(want) || (jumped && r.endings.includes(top) && top >= 2))) { i++; continue; }
-    }
+      if (!(r.endings.includes(want) || (jumped && r.endings.includes(top) && top >= 2))) { if (r.backward) afterEnd = true; i++; continue; }
+    } else if (afterEnd) { afterEnd = false; pass = 1; start = i; } // past the last ending: a new section begins here
     order.push(i);
     if (jumped && r.fine) break;
     if (jumped && r.tocoda && coda > i) { i = coda; continue; }
@@ -89,16 +89,22 @@ function unrollMeasures(reps, n) {
   return order.length ? order : [...Array(n).keys()];
 }
 
-// A drum-staff note to a General MIDI drum. Notes below middle C are taken to be MIDI drum numbers already.
-function drumNoteFor(w, x) {
+// A drum-staff note to a General MIDI drum, by where it sits on the staff and the shape of its head:
+//   bottom space bass drum, second space floor tom, third space snare, fourth line tom 2, top space tom 1,
+//   cross on the top line ride, cross above the staff closed hi-hat (circled: open hi-hat),
+//   cross below the staff hi-hat pedal, cross on the ledger line above crash.
+// Notes below middle C are taken to be MIDI drum numbers already (drum tracks from MIDI files).
+function drumNoteFor(w, x, circle) {
   if (w < 60) return w;
-  if (w <= 65) return x ? 44 : 36;          // bottom space and below: bass drum (x: hi-hat with the foot)
-  if (w <= 70) return 43;                   // floor tom
-  if (w <= 73) return x ? 37 : 38;          // third space: snare (x: side stick)
-  if (w <= 75) return 47;                   // mid tom
-  if (w <= 77) return x ? 51 : 50;          // top space and line: high tom (x: ride)
-  if (w <= 80) return 42;                   // above the staff: hi-hat
-  return 49;                                // ledger line and up: crash
+  if (w <= 63) return x ? 44 : 36;          // below the staff: hi-hat pedal (a plain note there is a low bass drum)
+  if (w <= 65) return x ? 44 : 36;          // bottom line and space: bass drum
+  if (w <= 70) return 43;                   // second space: floor tom
+  if (w <= 73) return x ? 37 : 38;          // third space: snare (cross: side stick)
+  if (w <= 75) return 47;                   // fourth line: tom 2
+  if (w === 76) return x ? 51 : 50;         // top space: tom 1
+  if (w === 77) return x || circle ? 51 : 50; // top line: ride
+  if (w <= 80) return circle ? 46 : 42;     // above the staff: hi-hat, open when circled
+  return 49;                                // ledger line above and higher: crash
 }
 
 class ScoreDoc {
@@ -179,7 +185,7 @@ class ScoreDoc {
               notes = n.NoteTie.Notes.slice(); len = notes.reduce((s, x) => s + x.Length.RealValue, 0);
             }
             const written = n.halfTone + 12;
-            entries.push({ part: pi, written, midi: part.perc ? drumNoteFor(written, !!NH && (shape === NH.X || shape === NH.CIRCLEX)) : written + part.transpose, len, notes });
+            entries.push({ part: pi, written, midi: part.perc ? drumNoteFor(written, !!NH && (shape === NH.X || shape === NH.CIRCLEX), !!NH && shape === NH.CIRCLEX) : written + part.transpose, len, notes });
           }
         }
         if (entries.length) this.steps[mi].push({ rel: it.currentTimeStamp.RealValue - m.abs, entries });

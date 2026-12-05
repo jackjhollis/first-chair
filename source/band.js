@@ -96,7 +96,6 @@ function autoMap(bandParts, xmlNames) {
   const added = [], unknown = [], keys = new Set(bandParts.map(p => p.key));
   ids.forEach((id, i) => {
     if (used.has(i)) return;
-    if (/\(staff \d+\)$/.test(xmlNames[i] || '')) return; // the lower staff of a two-staff part travels with the upper one
     const raw = (xmlNames[i] || '').trim(), name = id.nice || (/^(part|staff)\b/i.test(raw) ? '' : raw);
     if (!name) { unknown.push(i); return; }
     let key = partSlug(name); while (keys.has(key)) key += 'x'; keys.add(key);
